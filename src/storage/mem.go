@@ -5,7 +5,8 @@ import "dynamo/core"
 
 // Mem keeps everything in a map and treats it as durable. It is the Sprint 1
 // storage: enough for normal-case operation and network-fault tests, where a
-// "crash" loses the Node object but not the Mem.
+// "crash" loses the Node object but not the Mem. Get and Put both Clone, as
+// the core.Storage contract requires.
 type Mem struct {
 	data map[string]core.Object
 }

@@ -35,7 +35,13 @@ func New(seed int64) *Network {
 // ---- core.Transport ----
 
 func (n *Network) Register(id core.NodeID, h core.Handler) { panic("TODO") }
-func (n *Network) Send(env core.Envelope)                  { panic("TODO") }
+
+// Send deep-copies env.Msg before queueing it, and once more for a duplicate.
+// Fields that need copying: Object (Clone) in StoreReq and FetchResp; VClock
+// (Clone) in ClientPut.Ctx and ClientGetResp.Ctx; []byte in ClientPut.Value;
+// []Sibling in ClientGetResp. An unknown message type should panic rather
+// than be passed through uncopied.
+func (n *Network) Send(env core.Envelope) { panic("TODO") }
 func (n *Network) After(owner core.NodeID, d time.Duration, f func()) {
 	panic("TODO")
 }

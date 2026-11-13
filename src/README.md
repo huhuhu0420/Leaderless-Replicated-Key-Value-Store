@@ -39,8 +39,10 @@ through the three interfaces in `core/interfaces.go`.
 1. **A node is a state machine.** No goroutines, no `time.Now()`, no blocking
    in handlers; all sends and timers go through `core.Transport`. This is what
    makes a run repeatable from a seed.
-2. **Objects are immutable** once stored or sent. `simnet` passes messages by
-   reference, so mutating a sent `Object` would corrupt another node's state.
+2. **No shared memory between nodes**, enforced twice. `dvv` functions return
+   new `Object`s and never modify their inputs (tested). Independently,
+   `simnet.Send` and every `Storage` deep-copy with `Object.Clone()`, so the
+   simulation behaves like a real network that serializes messages.
 3. **Persist before fan-out, persist before ack.** The coordinator's dot
    counter is the `Clock[self]` entry of its stored object, so it survives a
    restart only if the local write is durable before any replica sees it.

@@ -16,7 +16,10 @@ type Transport interface {
 	Register(id NodeID, h Handler)
 
 	// Send is asynchronous and unreliable: the envelope may be dropped,
-	// delayed, duplicated, or delivered out of order.
+	// delayed, duplicated, or delivered out of order. The receiver gets a
+	// deep copy taken at the time of the call, as if the message had been
+	// serialized: later changes by the sender are not visible to it, and a
+	// duplicated message is two independent copies.
 	Send(env Envelope)
 
 	// After runs f on behalf of owner once d has elapsed. The timer is
@@ -31,10 +34,11 @@ type Transport interface {
 // Storage is one node's durable state. It outlives the Node object: a crash
 // discards the Node and builds a new one on the same Storage.
 type Storage interface {
+	// Get returns a copy; the caller may not reach stored state through it.
 	Get(key string) (Object, bool)
 
-	// Put must not return nil until obj is durable. A replica acks, and a
-	// coordinator fans out, only after Put returns.
+	// Put stores a copy of obj and must not return nil until it is durable.
+	// A replica acks, and a coordinator fans out, only after Put returns.
 	Put(key string, obj Object) error
 }
 
