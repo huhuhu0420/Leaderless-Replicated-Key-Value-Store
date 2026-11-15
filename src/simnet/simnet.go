@@ -110,7 +110,17 @@ func (n *Network) push(ev *event) {
 
 // reachable reports whether a message from -> to may be delivered under the
 // current partition. Endpoints not in any group reach everyone.
-func (n *Network) reachable(from, to core.NodeID) bool { panic("TODO") }
+func (n *Network) reachable(from, to core.NodeID) bool {
+	if n.group == nil {
+		return true // no partition
+	}
+	gFrom, okFrom := n.group[from]
+	gTo, okTo := n.group[to]
+	if !okFrom || !okTo {
+		return true // an unlisted endpoint, e.g. a client
+	}
+	return gFrom == gTo
+}
 
 // cloneMsg returns a deep copy of a message (see the comment on Send).
 // It panics on a message type it does not know.
@@ -171,11 +181,24 @@ func (n *Network) delay() time.Duration {
 	return lo + time.Duration(n.rng.Int63n(int64(hi-lo)+1))
 }
 
+// enqueue schedules delivery of one copy of a message after a random delay.
+func (n *Network) enqueue(env core.Envelope, msg any) {
+	env.Msg = msg
+	n.push(&event{
+		at:     n.now + n.delay(),
+		kind:   evDeliver,
+		env:    env,
+		target: env.To,
+		gen:    n.gen[env.To],
+	})
+}
+
 // deliver hands a message to its receiver, or counts it as dropped if the
-// receiver is not registered or has crashed since the message was sent.
+// sender and receiver are partitioned now, or the receiver is not registered
+// or has crashed since the message was sent.
 func (n *Network) deliver(ev *event) {
 	h, ok := n.handlers[ev.target]
-	if !ok || ev.gen != n.gen[ev.target] {
+	if !ok || ev.gen != n.gen[ev.target] || !n.reachable(ev.env.From, ev.target) {
 		n.stats.Dropped++
 		return
 	}
@@ -204,16 +227,23 @@ func (n *Network) Register(id core.NodeID, h core.Handler) {
 // (Clone) in ClientPut.Ctx and ClientGetResp.Ctx; []byte in ClientPut.Value;
 // []Sibling in ClientGetResp. An unknown message type should panic rather
 // than be passed through uncopied.
+//
+// Drop, duplicate and delay are all decided here, at send time. The
+// partition is checked later, at delivery time.
 func (n *Network) Send(env core.Envelope) {
-	env.Msg = cloneMsg(env.Msg) // panics on an unknown type before anything is counted
+	msg := cloneMsg(env.Msg) // panics on an unknown type before anything is counted
 	n.stats.Sent++
-	n.push(&event{
-		at:     n.now + n.delay(),
-		kind:   evDeliver,
-		env:    env,
-		target: env.To,
-		gen:    n.gen[env.To],
-	})
+
+	if n.rng.Float64() < n.faults.DropRate {
+		n.stats.Dropped++
+		return
+	}
+	n.enqueue(env, msg)
+
+	if n.rng.Float64() < n.faults.DupRate {
+		n.stats.Duplicated++
+		n.enqueue(env, cloneMsg(msg)) // a second, independent copy with its own delay
+	}
 }
 
 // After schedules f to run d after the current virtual time. The timer
@@ -238,14 +268,28 @@ func (n *Network) SetFaults(f Faults) { n.faults = f }
 // Partition splits the network: a message is delivered only if From and To
 // are in the same group. Endpoints not listed in any group (for example
 // clients) can reach everyone. The check happens at delivery time.
-func (n *Network) Partition(groups ...[]core.NodeID) { panic("TODO") }
+func (n *Network) Partition(groups ...[]core.NodeID) {
+	n.group = make(map[core.NodeID]int)
+	for i, g := range groups {
+		for _, id := range g {
+			n.group[id] = i
+		}
+	}
+}
 
 // Heal removes the partition.
-func (n *Network) Heal() { panic("TODO") }
+func (n *Network) Heal() { n.group = nil }
 
-// Unregister models a crash of id: its handler is removed, its pending
-// timers are discarded, and messages that arrive while it is down are lost.
-func (n *Network) Unregister(id core.NodeID) { panic("TODO") }
+// Unregister simulates a crash of id. It removes id's handler and increments
+// id's generation, which has two effects:
+//   - Events already queued for id (its timers, and messages in flight to
+//     it) still carry the old generation, so Step skips them, even if id
+//     restarts before they come up.
+//   - Messages that arrive while id is down find no handler and are dropped.
+func (n *Network) Unregister(id core.NodeID) {
+	delete(n.handlers, id)
+	n.gen[id]++
+}
 
 // ---- driving the simulation ----
 
