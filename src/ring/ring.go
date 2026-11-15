@@ -69,12 +69,12 @@ func (r *Ring) PreferenceList(key string, n int) []core.NodeID {
 		return cmp.Compare(p.token, target)
 	})
 
+	ringLen := len(r.points)
+	if n > r.numNodes {
+		n = r.numNodes
+	}
 	out := make([]core.NodeID, 0, n)
 	seen := make(map[core.NodeID]bool, n)
-	ringLen := len(r.points)
-	if n > ringLen {
-		n = ringLen
-	}
 	for i := range ringLen {
 		p := r.points[(idx+i)%ringLen]
 		if seen[p.nodeID] { // deduplicate nodes
