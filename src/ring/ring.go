@@ -13,8 +13,8 @@ import (
 
 // Mapping from token to nodeID
 type Point struct {
-	token  uint64
-	nodeID core.NodeID
+	token uint64
+	node  core.NodeID
 }
 
 // Ring is immutable after New (membership is static).
@@ -42,7 +42,7 @@ func New(nodes []core.NodeID, vnodes int) *Ring {
 		for i := range vnodes {
 			s := string(node) + "#" + strconv.Itoa(i) // nodeID#code
 			token := hash64(s)
-			point := Point{token: token, nodeID: node}
+			point := Point{token: token, node: node}
 			ring.points = append(ring.points, point)
 		}
 	}
@@ -51,7 +51,7 @@ func New(nodes []core.NodeID, vnodes int) *Ring {
 		if ring.points[i].token != ring.points[j].token {
 			return ring.points[i].token < ring.points[j].token
 		}
-		return ring.points[i].nodeID < ring.points[j].nodeID
+		return ring.points[i].node < ring.points[j].node
 	})
 	return ring
 }
@@ -77,11 +77,11 @@ func (r *Ring) PreferenceList(key string, n int) []core.NodeID {
 	seen := make(map[core.NodeID]bool, n)
 	for i := range ringLen {
 		p := r.points[(idx+i)%ringLen]
-		if seen[p.nodeID] { // deduplicate nodes
+		if seen[p.node] { // deduplicate nodes
 			continue
 		}
-		seen[p.nodeID] = true
-		out = append(out, p.nodeID)
+		seen[p.node] = true
+		out = append(out, p.node)
 		if len(out) == n {
 			break
 		}
