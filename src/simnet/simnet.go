@@ -10,6 +10,7 @@ package simnet
 
 import (
 	"container/heap"
+	"fmt"
 	"math/rand"
 	"time"
 
@@ -113,7 +114,74 @@ func (n *Network) reachable(from, to core.NodeID) bool { panic("TODO") }
 
 // cloneMsg returns a deep copy of a message (see the comment on Send).
 // It panics on a message type it does not know.
-func cloneMsg(m any) any { panic("TODO") }
+//
+// m is a struct passed by value, so assigning it copies every plain field
+// (strings, numbers, Dot, ReqID). Only slices and maps still point at the
+// sender's memory, so each case replaces exactly those fields.
+func cloneMsg(m any) any {
+	switch m := m.(type) {
+	case core.ClientPut:
+		m.Value = cloneBytes(m.Value)
+		m.Ctx = m.Ctx.Clone()
+		return m
+	case core.ClientGetResp:
+		m.Siblings = cloneSiblings(m.Siblings)
+		m.Ctx = m.Ctx.Clone()
+		return m
+	case core.StoreReq:
+		m.Obj = m.Obj.Clone()
+		return m
+	case core.FetchResp:
+		m.Obj = m.Obj.Clone()
+		return m
+	case core.ClientPutResp, core.ClientGet, core.StoreResp, core.FetchReq:
+		// No slices or maps inside: the value copy is already deep.
+		return m
+	default:
+		panic(fmt.Sprintf("simnet: cannot deep-copy message of type %T", m))
+	}
+}
+
+// cloneBytes copies b into new memory. nil stays nil.
+func cloneBytes(b []byte) []byte {
+	if b == nil {
+		return nil
+	}
+	return append([]byte{}, b...)
+}
+
+// cloneSiblings deep-copies every Sibling, including its Value. nil stays nil.
+func cloneSiblings(ss []core.Sibling) []core.Sibling {
+	if ss == nil {
+		return nil
+	}
+	out := make([]core.Sibling, len(ss))
+	for i, s := range ss {
+		out[i] = s.Clone()
+	}
+	return out
+}
+
+// delay picks a random network delay in [MinDelay, MaxDelay].
+func (n *Network) delay() time.Duration {
+	lo, hi := n.faults.MinDelay, n.faults.MaxDelay
+	if hi <= lo {
+		return lo
+	}
+	return lo + time.Duration(n.rng.Int63n(int64(hi-lo)+1))
+}
+
+// deliver hands a message to its receiver, or counts it as dropped if the
+// receiver is not registered or has crashed since the message was sent.
+func (n *Network) deliver(ev *event) {
+	h, ok := n.handlers[ev.target]
+	if !ok || ev.gen != n.gen[ev.target] {
+		n.stats.Dropped++
+		return
+	}
+	n.stats.Delivered++
+	h(ev.env)
+}
 
 func New(seed int64) *Network {
 	return &Network{
@@ -136,7 +204,17 @@ func (n *Network) Register(id core.NodeID, h core.Handler) {
 // (Clone) in ClientPut.Ctx and ClientGetResp.Ctx; []byte in ClientPut.Value;
 // []Sibling in ClientGetResp. An unknown message type should panic rather
 // than be passed through uncopied.
-func (n *Network) Send(env core.Envelope) { panic("TODO") }
+func (n *Network) Send(env core.Envelope) {
+	env.Msg = cloneMsg(env.Msg) // panics on an unknown type before anything is counted
+	n.stats.Sent++
+	n.push(&event{
+		at:     n.now + n.delay(),
+		kind:   evDeliver,
+		env:    env,
+		target: env.To,
+		gen:    n.gen[env.To],
+	})
+}
 
 // After schedules f to run d after the current virtual time. The timer
 // belongs to owner's current generation, so it is discarded if owner crashes
@@ -155,7 +233,7 @@ func (n *Network) Now() time.Duration { return n.now }
 
 // ---- fault control ----
 
-func (n *Network) SetFaults(f Faults) { panic("TODO") }
+func (n *Network) SetFaults(f Faults) { n.faults = f }
 
 // Partition splits the network: a message is delivered only if From and To
 // are in the same group. Endpoints not listed in any group (for example
@@ -189,7 +267,7 @@ func (n *Network) Step() bool {
 		}
 		ev.f()
 	case evDeliver:
-		panic("TODO: message delivery")
+		n.deliver(ev)
 	}
 	return true
 }
@@ -217,4 +295,4 @@ type Stats struct {
 	Sent, Delivered, Dropped, Duplicated uint64
 }
 
-func (n *Network) Stats() Stats { panic("TODO") }
+func (n *Network) Stats() Stats { return n.stats }
