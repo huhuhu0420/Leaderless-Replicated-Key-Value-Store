@@ -1,6 +1,10 @@
 package node
 
-import "dynamo/core"
+import (
+	"dynamo/core"
+	"dynamo/dvv"
+	"slices"
+)
 
 // pendingPut is a write this node is coordinating. It is indexed by the
 // ReqID of the StoreReqs it sent, which is distinct from the client's ReqID.
@@ -18,6 +22,31 @@ type pendingGet struct {
 	done    bool
 }
 
+func (n *Node) forward(to core.NodeID, msg any) {
+	n.deps.Transport.Send(
+		core.Envelope{
+			From: n.id,
+			To:   to,
+			Msg:  msg,
+		},
+	)
+}
+
+// if received ack > w, response ok to client
+func (n *Node) checkPendingPut(pending *pendingPut) {
+	if pending.done == false && len(pending.acked) >= n.cfg.W {
+		pending.done = true
+		n.deps.Transport.Send(core.Envelope{
+			From: n.id,
+			To:   pending.client.ReplyTo,
+			Msg: core.ClientPutResp{
+				ID:  pending.client.ID,
+				Dot: pending.dot,
+			},
+		})
+	}
+}
+
 // handleClientPut coordinates a write.
 //
 //  1. If this node is not among the first N of the key's preference list,
@@ -30,20 +59,91 @@ type pendingGet struct {
 // Step 3 must come before step 4: if a remote replica stored a Dot that this
 // node then lost in a crash, the node would assign the same Dot again.
 func (n *Node) handleClientPut(msg core.ClientPut) {
-	panic("TODO")
+	nodes := n.deps.Ring.PreferenceList(msg.Key, n.cfg.N)
+	if _, ok := n.puts[msg.ID]; ok { // duplicated msg
+		return
+	}
+	// 1 Check ownership
+	if !slices.Contains(nodes, n.id) {
+		n.forward(nodes[0], msg)
+		return
+	}
+	// 2 Get dot of this request
+	obj, ok := n.deps.Storage.Get(msg.Key)
+	if !ok {
+		obj = core.Object{}
+	}
+	newObj, dot := dvv.Put(obj, n.id, msg.Ctx, msg.Value)
+	// 3 Write in storage
+	if err := n.deps.Storage.Put(msg.Key, newObj); err != nil {
+		n.deps.Transport.Send(core.Envelope{
+			From: n.id,
+			To:   msg.ReplyTo,
+			Msg: core.ClientPutResp{
+				ID:  msg.ID,
+				Err: "Store failed",
+			},
+		})
+		return
+	}
+	pending := pendingPut{
+		client: msg,
+		dot:    dot,
+		acked:  make(map[core.NodeID]bool),
+		done:   false,
+	}
+	// 4 Sends to replicas
+	pending.acked[n.id] = true // self ack
+	reqID := n.nextID()
+	n.deps.Transport.After(n.id, n.cfg.Timeout, func() {
+		n.onPutTimeout(reqID) // set timeout
+	})
+	n.puts[reqID] = &pending
+	for i := range len(nodes) {
+		if nodes[i] == n.id {
+			continue // skip self
+		}
+		n.deps.Transport.Send(core.Envelope{
+			From: n.id,
+			To:   nodes[i],
+			Msg: core.StoreReq{
+				ID:  reqID,
+				Key: msg.Key,
+				Obj: newObj,
+			},
+		})
+	}
+	n.checkPendingPut(&pending)
 }
 
 // onStoreResp counts an ack (failpoint FPCoordAfterAck). At W acks it replies
 // ok to the client (failpoint FPCoordBeforeReply). Late and duplicate acks
 // are ignored.
 func (n *Node) onStoreResp(from core.NodeID, msg core.StoreResp) {
-	panic("TODO")
+	pending, ok := n.puts[msg.ID]
+	if !ok {
+		return
+	}
+	pending.acked[from] = true
+	n.checkPendingPut(pending)
 }
 
 // onPutTimeout replies with an error if W acks have not arrived. Nothing is
 // rolled back (property 2c).
 func (n *Node) onPutTimeout(id core.ReqID) {
-	panic("TODO")
+	pending, ok := n.puts[id]
+	if !ok || pending.done == true {
+		return
+	}
+	pending.done = true
+	n.deps.Transport.Send(core.Envelope{
+		From: n.id,
+		To:   pending.client.ReplyTo,
+		Msg: core.ClientPutResp{
+			ID:  pending.client.ID,
+			Err: "Timeout",
+		},
+	})
 }
 
 // handleClientGet coordinates a read: forward if not a replica of the key,
