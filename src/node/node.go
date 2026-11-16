@@ -75,6 +75,7 @@ func (n *Node) nextID() core.ReqID {
 	n.seq++
 	return core.ReqID{
 		Origin: n.id,
+		Epoch:  n.epoch,
 		Seq:    n.seq,
 	}
 }
