@@ -27,6 +27,7 @@ type Node struct {
 
 	puts map[core.ReqID]*pendingPut
 	gets map[core.ReqID]*pendingGet
+	seen map[core.ReqID]bool
 }
 
 // New builds a node. epoch must be larger than in any earlier incarnation of
@@ -40,6 +41,7 @@ func New(id core.NodeID, cfg core.Config, epoch uint64, deps Deps) *Node {
 		seq:   0,
 		puts:  make(map[core.ReqID]*pendingPut),
 		gets:  make(map[core.ReqID]*pendingGet),
+		seen:  make(map[core.ReqID]bool),
 	}
 }
 

@@ -3,6 +3,7 @@ package node
 import (
 	"dynamo/core"
 	"dynamo/dvv"
+	"maps"
 	"slices"
 )
 
@@ -52,9 +53,10 @@ func (n *Node) checkPendingGet(pending *pendingGet) {
 	if pending.done == false && len(pending.replies) >= n.cfg.R {
 		pending.done = true
 		result := core.Object{}
-		for _, reply := range pending.replies {
-			result = dvv.Sync(result, reply)
+		for _, id := range slices.Sorted(maps.Keys(pending.replies)) { // sort the replies first to make the result deterministic
+			result = dvv.Sync(result, pending.replies[id])
 		}
+
 		n.deps.Transport.Send(core.Envelope{
 			From: n.id,
 			To:   pending.client.ReplyTo,
@@ -80,14 +82,15 @@ func (n *Node) checkPendingGet(pending *pendingGet) {
 // node then lost in a crash, the node would assign the same Dot again.
 func (n *Node) handleClientPut(msg core.ClientPut) {
 	nodes := n.deps.Ring.PreferenceList(msg.Key, n.cfg.N)
-	if _, ok := n.puts[msg.ID]; ok { // duplicated msg
-		return
-	}
 	// 1 Check ownership
 	if !slices.Contains(nodes, n.id) {
 		n.forward(nodes[0], msg)
 		return
 	}
+	if n.seen[msg.ID] { // deduplicate msg
+		return
+	}
+	n.seen[msg.ID] = true
 	// 2 Get dot of this request
 	obj, ok := n.deps.Storage.Get(msg.Key)
 	if !ok {
@@ -171,14 +174,15 @@ func (n *Node) onPutTimeout(id core.ReqID) {
 // as the first reply, and arm the timeout.
 func (n *Node) handleClientGet(msg core.ClientGet) {
 	nodes := n.deps.Ring.PreferenceList(msg.Key, n.cfg.N)
-	if _, ok := n.gets[msg.ID]; ok { // duplicated msg
-		return
-	}
 	// 1 Check ownership
 	if !slices.Contains(nodes, n.id) {
 		n.forward(nodes[0], msg)
 		return
 	}
+	if n.seen[msg.ID] { // deduplicate msg
+		return
+	}
+	n.seen[msg.ID] = true
 	// 2 Get local result
 	pending := pendingGet{
 		client:  msg,
