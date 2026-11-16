@@ -103,3 +103,69 @@ func TestReadYourWrites_ReportsEveryPair(t *testing.T) {
 		t.Fatalf("violating pairs = %+v\nwant %+v", got, want)
 	}
 }
+
+// ---- property 2a ----
+
+// storeClock writes an Object with the given clock straight into id's
+// Storage, as if the replica had stored those writes.
+func storeClock(c *Cluster, id core.NodeID, key string, clock core.VClock) {
+	if err := c.storages[id].Put(key, core.Object{Clock: clock}); err != nil {
+		panic(err)
+	}
+}
+
+func TestWriteSafety(t *testing.T) {
+	p := put("k", 0, 10, 2) // OK put with dot n1:2
+	cases := []struct {
+		name    string
+		op      Op
+		holders int  // replicas of k that store the write
+		other   bool // a non-replica stores it too
+		newer   bool // holders store a newer clock instead
+		want    int  // violations
+	}{
+		{"W replicas hold it", p, 2, false, false, 0},
+		{"all N replicas hold it", p, 3, false, false, 0},
+		{"only one replica holds it", p, 1, false, false, 1},
+		{"nobody holds it", p, 0, false, false, 1},
+		{"a non-replica does not count", p, 1, true, false, 1},
+		{"a newer write covers it", p, 2, false, true, 0},
+		{"failed put is not checked", with(p, core.Failed), 0, false, false, 0},
+		{"unknown put is not checked", with(p, core.Unknown), 0, false, false, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := NewCluster(cfg5(), 1) // W=2 of N=3
+			clock := core.VClock{"n1": 2}
+			if tc.newer {
+				clock = core.VClock{"n1": 5}
+			}
+			reps := c.Replicas("k")
+			for _, id := range reps[:tc.holders] {
+				storeClock(c, id, "k", clock)
+			}
+			if tc.other {
+				storeClock(c, nonReplica(t, c, "k"), "k", clock)
+			}
+			v := CheckWriteSafety(&History{Ops: []Op{tc.op}}, c)
+			if len(v) != tc.want {
+				t.Fatalf("violations = %+v, want %d", v, tc.want)
+			}
+			if tc.want > 0 && (v[0].Property != "2a" || v[0].Key != "k") {
+				t.Fatalf("violation = %+v", v[0])
+			}
+		})
+	}
+}
+
+// A replica that crashed after storing the write still holds it.
+func TestWriteSafetyCountsCrashedReplica(t *testing.T) {
+	c := NewCluster(cfg5(), 1)
+	reps := c.Replicas("k")
+	storeClock(c, reps[0], "k", core.VClock{"n1": 2})
+	storeClock(c, reps[1], "k", core.VClock{"n1": 2})
+	c.Crash(reps[1])
+	if v := CheckWriteSafety(&History{Ops: []Op{put("k", 0, 10, 2)}}, c); len(v) != 0 {
+		t.Fatalf("violations = %+v, want none", v)
+	}
+}
