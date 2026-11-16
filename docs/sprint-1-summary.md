@@ -1,10 +1,10 @@
-# P3 Sprint Summary Template
+# P3 Sprint 1 Summary
 
 Use this template for both sprint summaries. For each sprint, commit a single summary to your GitHub repo and mark all partners. Please keep your submission under two pages.
 
-| **Sprint** | [1 or 2] |
+| **Sprint** | 1 |
 |---|---|
-| **Partner 1** | [Name, Andrew ID] |
+| **Partner 1** | Cheng-Hsuan Kuo, chenghsk |
 | **Partner 2** | [Name, Andrew ID] |
 | **Commit summarized** | [Commit hash of the state this summary describes] |
 
@@ -14,16 +14,23 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 
 | **Goal** | **Status** |
 |---|---|
+| Finalize failure model and specification | |
+| Simulated network layer with drop/delay/duplicate/reorder/partition controls | 
+| Consistent-hashing partitioning and quorum Put/Get on a static cluster |
+| Vector-clock versioning and Put/Get with causal context | |
+| Basic tests for properties 1 and 2 without failures and under message loss | |
 
 *For any goal not done, say briefly why and what you will do about it.*
 
 ## 2. Core component (Goal 1)
 
-*In 1-2 paragraphs, explain the current status of your core component. Some things you should highlight are the following:*
+*In 1-2 paragraphs, expl ain the current status of your core component. Some things you should highlight are the following:*
 
 - *What design decisions did you make, and why?*
 - *Did you make any changes to your specification from your proposal? If so, why?*
 - *How do you plan on implementing the remaining parts of your core component?*
+
+* I used dotted verstion vector instead of normal vector clock: Each write carries a dot and Put removes sibling whose dot is covered by the client's context. 
 
 ## 3. Correctness testing (Goal 2)
 
@@ -37,12 +44,15 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 
 *What is its status? Which features of your component will it show, and how will it show fault tolerance during your presentation? It is fine if this has not started at Sprint 1.*
 
+Not started.
+
 ## 6. Who did what
 
 *Summarize each partner's main contributions this sprint.*
 
 | **Partner** | **Main contributions this sprint** |
 |---|---|
+| 1 | consistent Hashing, dotted version vector, in-memory storage, node(coordinator Put/Get, replica handlers) |
 
 ## 7. Goals for the next sprint
 
