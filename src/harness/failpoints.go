@@ -19,5 +19,12 @@ var _ core.Failpoints = (*failpoints)(nil)
 // Hit counts the visit. If it is the armed one, it crashes the node through
 // Cluster.Crash, disarms, and returns true.
 func (f *failpoints) Hit(node core.NodeID, name string) bool {
-	panic("TODO")
+	k := fpKey{node, name}
+	f.hits[k]++
+	if nth, armed := f.crashOn[k]; !armed || f.hits[k] != nth {
+		return false
+	}
+	delete(f.crashOn, k)
+	f.cluster.Crash(node)
+	return true
 }
