@@ -47,6 +47,26 @@ func (n *Node) checkPendingPut(pending *pendingPut) {
 	}
 }
 
+// if received replies > r, response merged obj to client
+func (n *Node) checkPendingGet(pending *pendingGet) {
+	if pending.done == false && len(pending.replies) >= n.cfg.R {
+		pending.done = true
+		result := core.Object{}
+		for _, reply := range pending.replies {
+			result = dvv.Sync(result, reply)
+		}
+		n.deps.Transport.Send(core.Envelope{
+			From: n.id,
+			To:   pending.client.ReplyTo,
+			Msg: core.ClientGetResp{
+				ID:       pending.client.ID,
+				Siblings: result.Siblings,
+				Ctx:      result.Clock,
+			},
+		})
+	}
+}
+
 // handleClientPut coordinates a write.
 //
 //  1. If this node is not among the first N of the key's preference list,
@@ -150,7 +170,46 @@ func (n *Node) onPutTimeout(id core.ReqID) {
 // otherwise send FetchReq to the other N-1 replicas, count the local object
 // as the first reply, and arm the timeout.
 func (n *Node) handleClientGet(msg core.ClientGet) {
-	panic("TODO")
+	nodes := n.deps.Ring.PreferenceList(msg.Key, n.cfg.N)
+	if _, ok := n.gets[msg.ID]; ok { // duplicated msg
+		return
+	}
+	// 1 Check ownership
+	if !slices.Contains(nodes, n.id) {
+		n.forward(nodes[0], msg)
+		return
+	}
+	// 2 Get local result
+	pending := pendingGet{
+		client:  msg,
+		replies: map[core.NodeID]core.Object{},
+		done:    false,
+	}
+	pending.replies[n.id] = core.Object{}
+	obj, ok := n.deps.Storage.Get(msg.Key)
+	if ok {
+		pending.replies[n.id] = obj
+	}
+	// 3 send to replicas
+	reqID := n.nextID()
+	n.gets[reqID] = &pending
+	n.deps.Transport.After(n.id, n.cfg.Timeout, func() {
+		n.onGetTimeout(reqID) // set timeout
+	})
+	for i := range n.cfg.N {
+		if nodes[i] == n.id {
+			continue // skip self
+		}
+		n.deps.Transport.Send(core.Envelope{
+			From: n.id,
+			To:   nodes[i],
+			Msg: core.FetchReq{
+				ID:  reqID,
+				Key: msg.Key,
+			},
+		})
+	}
+	n.checkPendingGet(&pending)
 }
 
 // onFetchResp records a reply. At R replies it folds them with dvv.Sync and
@@ -159,9 +218,29 @@ func (n *Node) handleClientGet(msg core.ClientGet) {
 // Sprint 2 (read repair): keep collecting after R, and send StoreReq with the
 // merged Object to every replica whose reply is not dvv.Equal to it.
 func (n *Node) onFetchResp(from core.NodeID, msg core.FetchResp) {
-	panic("TODO")
+	pending, ok := n.gets[msg.ID]
+	if !ok {
+		return
+	}
+	if _, ok := pending.replies[from]; ok {
+		return
+	}
+	pending.replies[from] = msg.Obj
+	n.checkPendingGet(pending)
 }
 
 func (n *Node) onGetTimeout(id core.ReqID) {
-	panic("TODO")
+	pending, ok := n.gets[id]
+	if !ok || pending.done == true {
+		return
+	}
+	pending.done = true
+	n.deps.Transport.Send(core.Envelope{
+		From: n.id,
+		To:   pending.client.ReplyTo,
+		Msg: core.ClientGetResp{
+			ID:  pending.client.ID,
+			Err: "Timeout",
+		},
+	})
 }

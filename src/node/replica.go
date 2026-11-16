@@ -28,5 +28,16 @@ func (n *Node) handleStore(from core.NodeID, msg core.StoreReq) {
 
 // handleFetch replies with the local object for the key.
 func (n *Node) handleFetch(from core.NodeID, msg core.FetchReq) {
-	panic("TODO")
+	result := core.Object{}
+	if obj, ok := n.deps.Storage.Get(msg.Key); ok {
+		result = obj
+	}
+	n.deps.Transport.Send(core.Envelope{
+		From: n.id,
+		To:   from,
+		Msg: core.FetchResp{
+			ID:  msg.ID,
+			Obj: result,
+		},
+	})
 }
