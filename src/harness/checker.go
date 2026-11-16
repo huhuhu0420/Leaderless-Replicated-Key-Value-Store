@@ -1,6 +1,10 @@
 package harness
 
-import "dynamo/core"
+import (
+	"fmt"
+
+	"dynamo/core"
+)
 
 // Violation is one place where a run broke a specification property.
 type Violation struct {
@@ -16,8 +20,40 @@ type Violation struct {
 // For every OK Put p and every OK Get g on the same key with p.End <= g.Start:
 // g.RetCtx must cover p.Dot. (Covered and present in g.Siblings: g returned
 // the value. Covered and absent: a dominating write replaced it.)
+//
+// Ops whose Outcome is not OK are skipped: a Failed or Unknown Put has no
+// known Dot and promises nothing, and a Failed or Unknown Get returned
+// nothing. Violations come out in History order, so a run with a fixed
+// seed always reports them the same way.
 func CheckReadYourWrites(h *History) []Violation {
-	panic("TODO")
+	var out []Violation
+	for _, p := range h.Ops {
+		// Only OK Puts: a Failed or Unknown Put may be on any number of
+		// replicas (property 2c), so a later Get may miss it.
+		if p.Kind != OpPut || p.Outcome != core.OK {
+			continue
+		}
+		for _, g := range h.Ops {
+			// Only OK Gets on the same key
+			if g.Kind != OpGet || g.Outcome != core.OK || g.Key != p.Key {
+				continue
+			}
+			// p must end before g starts; overlapping ops have no order
+			if p.End > g.Start {
+				continue
+			}
+			if !g.RetCtx.Covers(p.Dot) {
+				out = append(out, Violation{
+					Property: "1",
+					Key:      p.Key,
+					Detail: fmt.Sprintf("get by %s at %v missed put by %s (dot %s:%d) that ended at %v",
+						g.Client, g.Start, p.Client, p.Dot.Node, p.Dot.Counter, p.End),
+					Ops: []Op{p, g},
+				})
+			}
+		}
+	}
+	return out
 }
 
 // CheckWriteSafety checks property 2a at the moment it is called: for every
