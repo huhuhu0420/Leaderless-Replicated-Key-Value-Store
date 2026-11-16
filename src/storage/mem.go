@@ -14,13 +14,17 @@ type Mem struct {
 var _ core.Storage = (*Mem)(nil)
 
 func NewMem() *Mem {
-	panic("TODO")
+	return &Mem{
+		data: map[string]core.Object{},
+	}
 }
 
 func (m *Mem) Get(key string) (core.Object, bool) {
-	panic("TODO")
+	o, ok := m.data[key]
+	return o.Clone(), ok
 }
 
 func (m *Mem) Put(key string, obj core.Object) error {
-	panic("TODO")
+	m.data[key] = obj.Clone()
+	return nil
 }
