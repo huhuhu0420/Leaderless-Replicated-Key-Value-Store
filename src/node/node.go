@@ -32,12 +32,20 @@ type Node struct {
 // New builds a node. epoch must be larger than in any earlier incarnation of
 // the same id; the harness counts restarts to provide it.
 func New(id core.NodeID, cfg core.Config, epoch uint64, deps Deps) *Node {
-	panic("TODO")
+	return &Node{
+		id:    id,
+		cfg:   cfg,
+		epoch: epoch,
+		deps:  deps,
+		seq:   0,
+		puts:  make(map[core.ReqID]*pendingPut),
+		gets:  make(map[core.ReqID]*pendingGet),
+	}
 }
 
 // Start registers the node's handler on the Transport.
 func (n *Node) Start() {
-	panic("TODO")
+	n.deps.Transport.Register(n.id, n.Handle)
 }
 
 // Handle dispatches on the type of env.Msg:
@@ -46,10 +54,27 @@ func (n *Node) Start() {
 //	StoreResp, FetchResp  -> coordinator.go (replies from replicas)
 //	StoreReq, FetchReq    -> replica.go
 func (n *Node) Handle(env core.Envelope) {
-	panic("TODO")
+	switch v := env.Msg.(type) {
+	case core.ClientPut:
+		n.handleClientPut(v)
+	case core.ClientGet:
+		n.handleClientGet(v)
+	case core.StoreReq:
+		n.handleStore(env.From, v)
+	case core.FetchReq:
+		n.handleFetch(env.From, v)
+	case core.StoreResp:
+		n.onStoreResp(env.From, v)
+	case core.FetchResp:
+		n.onFetchResp(env.From, v)
+	}
 }
 
 // nextID returns a fresh ReqID for a request this node originates.
 func (n *Node) nextID() core.ReqID {
-	panic("TODO")
+	n.seq++
+	return core.ReqID{
+		Origin: n.id,
+		Seq:    n.seq,
+	}
 }
