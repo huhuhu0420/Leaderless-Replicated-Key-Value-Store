@@ -30,7 +30,7 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 - *Did you make any changes to your specification from your proposal? If so, why?*
 - *How do you plan on implementing the remaining parts of your core component?*
 
-* **Goals Change:** Move hinted handoff from stretch goal to Sprint 2
+* **Goal Changes:** Move hinted handoff from stretch goal to Sprint 2
 * **Core Component:**
 
 * Node
