@@ -4,13 +4,13 @@
 
 ## Partner 1 Disclosure
 
-Name:
+Name: Cheng-Hsuan Kuo
 
-Andrew ID:
+Andrew ID: chenghsk
 
 ### 1. Did you use AI for this assignment?
 
-- [ ] Yes
+- [x] Yes
 - [ ] No
 
 > If you answered No, skip to Section 6 (Certification).
@@ -19,17 +19,17 @@ Andrew ID:
 
 > Include the platform(s) (such as Claude.ai, Claude Code, Codex, Gemini, etc.), as well as the specific model(s) used (such as Claude Sonnet 4.6, GPT-4o, etc.)
 
-- **Platform:**
-- **Model:**
+- **Platform:** Claude Code
+- **Model:** Fable 5.2
 
 ### 3. Type of Use
 
 - [ ] Code autocompletion
-- [ ] Debugging assistance
-- [ ] Agent-based code generation
-- [ ] Test case generation
-- [ ] Documentation / comments
-- [ ] Conceptual explanation / brainstorming
+- [x] Debugging assistance
+- [x] Agent-based code generation
+- [x] Test case generation
+- [x] Documentation / comments
+- [x] Conceptual explanation / brainstorming
 - [ ] Other (specify in Section 4)
 
 ### 4. Extent of Usage
@@ -37,7 +37,7 @@ Andrew ID:
 - [ ] None
 - [ ] < 25%
 - [ ] 25-50%
-- [ ] 50%-75%
+- [x] 50%-75%
 - [ ] > 75%
 - [ ] All of the code
 
@@ -49,17 +49,17 @@ Andrew ID:
 
 By writing my name below, I affirm that I have fully disclosed my use of AI tools on this assignment. I understand that failure to do so may violate CMU’s Academic Integrity Policy.
 
-Name:
+Name: Cheng-Hsuan Kuo
 
 ## Partner 2 Disclosure
 
-Name:
+Name: Bryan Lin
 
-Andrew ID:
+Andrew ID: bryanlin
 
 ### 1. Did you use AI for this assignment?
 
-- [ ] Yes
+- [x] Yes
 - [ ] No
 
 > If you answered No, skip to Section 6 (Certification).
@@ -68,17 +68,17 @@ Andrew ID:
 
 > Include the platform(s) (such as Claude.ai, Claude Code, Codex, Gemini, etc.), as well as the specific model(s) used (such as Claude Sonnet 4.6, GPT-4o, etc.)
 
-- **Platform:**
-- **Model:**
+- **Platform:** Claude Code
+- **Model:** Opus 5.5
 
 ### 3. Type of Use
 
-- [ ] Code autocompletion
-- [ ] Debugging assistance
-- [ ] Agent-based code generation
-- [ ] Test case generation
-- [ ] Documentation / comments
-- [ ] Conceptual explanation / brainstorming
+- [x] Code autocompletion
+- [x] Debugging assistance
+- [x] Agent-based code generation
+- [x] Test case generation
+- [x] Documentation / comments
+- [x] Conceptual explanation / brainstorming
 - [ ] Other (specify in Section 4)
 
 ### 4. Extent of Usage
@@ -87,7 +87,7 @@ Andrew ID:
 - [ ] < 25%
 - [ ] 25-50%
 - [ ] 50%-75%
-- [ ] > 75%
+- [x] > 75%
 - [ ] All of the code
 
 ### 5. General Notes
@@ -98,4 +98,4 @@ Andrew ID:
 
 By writing my name below, I affirm that I have fully disclosed my use of AI tools on this assignment. I understand that failure to do so may violate CMU’s Academic Integrity Policy.
 
-Name:
+Name: Bryan Lin
