@@ -16,21 +16,24 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 |---|---|
 | Finalize failure model and specification | |
 | Simulated network layer with drop/delay/duplicate/reorder/partition controls | 
-| Consistent-hashing partitioning and quorum Put/Get on a static cluster |
-| Vector-clock versioning and Put/Get with causal context | |
+| Consistent-hashing partitioning and quorum Put/Merge on a static cluster |
+| Vector-clock versioning and Put/Merge with causal context | |
 | Basic tests for properties 1 and 2 without failures and under message loss | |
 
 *For any goal not done, say briefly why and what you will do about it.*
 
 ## 2. Core component (Goal 1)
 
-*In 1-2 paragraphs, expl ain the current status of your core component. Some things you should highlight are the following:*
+*In 1-2 paragraphs, explain the current status of your core component. Some things you should highlight are the following:*
 
 - *What design decisions did you make, and why?*
 - *Did you make any changes to your specification from your proposal? If so, why?*
 - *How do you plan on implementing the remaining parts of your core component?*
 
-* I used dotted verstion vector instead of normal vector clock: Each write carries a dot and Put removes sibling whose dot is covered by the client's context. 
+* Node
+    * A node is a single-threaded state machine, it use a function `Handle` to handle every messageses, so there is no concurrent read or write. 
+* Dotted version vector 
+    * Dotted version clock replaces vector clock mentioned in the proposol: Each write carries a dot and Put removes sibling whose dot is covered by the client's context. 
 
 ## 3. Correctness testing (Goal 2)
 
@@ -44,7 +47,7 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 
 *What is its status? Which features of your component will it show, and how will it show fault tolerance during your presentation? It is fine if this has not started at Sprint 1.*
 
-Not started.
+Not started. The demo will be a shopping cart. Multiple clients add items for the same cart while the cluster is under failure. Clients can always add items even the network is partitioned. And after the network healed, none of the updates will be missed.
 
 ## 6. Who did what
 
@@ -60,6 +63,12 @@ Not started.
 
 | **Goal** | **Owner** |
 |---|---|
+| Crash-recovery with local durable storage | Cheng-Hsuan Kuo |
+| Read repair | Cheng-Hsuan Kuo |
+| Hinted handoff | Cheng-Hsuan Kuo |
+| Failure injection test | Bryan |
+| Benchmark for latency and throughput across different N,R,W | Bryan |
+| Demo Started | Both |  
 
 ## 8. Risks and questions for course staff
 
