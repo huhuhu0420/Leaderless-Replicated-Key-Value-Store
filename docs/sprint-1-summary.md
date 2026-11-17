@@ -30,10 +30,19 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 - *Did you make any changes to your specification from your proposal? If so, why?*
 - *How do you plan on implementing the remaining parts of your core component?*
 
+* **Goals Change:** Move hinted handoff from stretch goal to Sprint 2
+* **Core Component:**
+
 * Node
-    * A node is a single-threaded state machine, it use a function `Handle` to handle every messageses, so there is no concurrent read or write. 
-* Dotted version vector 
+    * A node is a single-threaded state machine. It use a function `Handle` to process every message one at a time, so there is no concurrent read or write inside a node. 
+    * The coordinator for a key must be one of its replicas, any other nodes receives the request will forward the message with the same request ID.
+    * `Put`: the coordinator assigns a version, persist the object locally and sends the updated object to replicas. Each replicas merges it into its local and acks. The coordinator replies ok to client after receiving W ack, otherwise a timeout error. 
+    * `Get`: the coordinator fetch from replicas and merge R results by dvv.
+* Dotted version vector
     * Dotted version clock replaces vector clock mentioned in the proposol: Each write carries a dot and Put removes sibling whose dot is covered by the client's context. 
+    * Replicas merge with `Sync`, which is commutative and idempotent, so duplicated and reordered messages need no special handling.
+    * The dvv is unique accross concurrency: only the coordicanor can increment its own version, and it handles each update at a time.
+    * Versions are unique after a restart: the counter is read from the stored object, and the coordinator persists before sending to any replica, so a restarted coordinator never reuses a dot.
 
 ## 3. Correctness testing (Goal 2)
 
@@ -47,7 +56,7 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 
 *What is its status? Which features of your component will it show, and how will it show fault tolerance during your presentation? It is fine if this has not started at Sprint 1.*
 
-Not started. The demo will be a shopping cart. Multiple clients add items for the same cart while the cluster is under failure. Clients can always add items even the network is partitioned. And after the network healed, none of the updates will be missed.
+Not started. The demo will be a shopping cart. Multiple clients add items to the same cart while the cluster is under failure, which includes message delay, loss, duplication, reorder and network partition. With the proper quorum setting, clients are allowed to add items even the network is partitioned. After the network healed, none of the updates will lost, and confilcting versions are merged by the application. A stricter setting will show the same operation become unavailible. 
 
 ## 6. Who did what
 
@@ -55,7 +64,7 @@ Not started. The demo will be a shopping cart. Multiple clients add items for th
 
 | **Partner** | **Main contributions this sprint** |
 |---|---|
-| 1 | consistent Hashing, dotted version vector, in-memory storage, node(coordinator Put/Get, replica handlers) |
+| 1 | consistent hashing, dotted version vector, in-memory storage, node(coordinator Put/Get, replica handlers, duplicate-request handling) |
 
 ## 7. Goals for the next sprint
 
@@ -65,6 +74,7 @@ Not started. The demo will be a shopping cart. Multiple clients add items for th
 |---|---|
 | Crash-recovery with local durable storage | Cheng-Hsuan Kuo |
 | Read repair | Cheng-Hsuan Kuo |
+| Add falilpoints to nodes and storage | Cheng-Hsuan Kuo |
 | Hinted handoff | Cheng-Hsuan Kuo |
 | Failure injection test | Bryan |
 | Benchmark for latency and throughput across different N,R,W | Bryan |
