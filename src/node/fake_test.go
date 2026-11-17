@@ -1,0 +1,94 @@
+package node
+
+import (
+	"testing"
+	"time"
+
+	"dynamo/core"
+	"dynamo/ring"
+	"dynamo/storage"
+)
+
+// fakeTransport stands in for simnet in unit tests. Nothing is delivered:
+// Send only records the envelope and After only records the timer, so the
+// test decides what the node receives and when a timeout fires.
+type fakeTransport struct {
+	sent     []core.Envelope
+	timers   []func()
+	handlers map[core.NodeID]core.Handler
+}
+
+var _ core.Transport = (*fakeTransport)(nil)
+
+func (f *fakeTransport) Register(id core.NodeID, h core.Handler) {
+	if f.handlers == nil {
+		f.handlers = map[core.NodeID]core.Handler{}
+	}
+	f.handlers[id] = h
+}
+
+func (f *fakeTransport) Send(env core.Envelope) { f.sent = append(f.sent, env) }
+
+func (f *fakeTransport) After(owner core.NodeID, d time.Duration, fn func()) {
+	f.timers = append(f.timers, fn)
+}
+
+func (f *fakeTransport) Now() time.Duration { return 0 }
+
+// take returns everything sent since the last call and forgets it.
+func (f *fakeTransport) take() []core.Envelope {
+	out := f.sent
+	f.sent = nil
+	return out
+}
+
+// fireTimers runs every pending timer, as if all timeouts had elapsed.
+func (f *fakeTransport) fireTimers() {
+	timers := f.timers
+	f.timers = nil
+	for _, fn := range timers {
+		fn()
+	}
+}
+
+// testNode is one Node wired to a fake transport and an in-memory storage.
+type testNode struct {
+	*Node
+	net   *fakeTransport
+	store *storage.Mem
+	ring  *ring.Ring
+}
+
+func newTestNode(id core.NodeID, cfg core.Config) *testNode {
+	tn := &testNode{
+		net:   &fakeTransport{},
+		store: storage.NewMem(),
+		ring:  ring.New(cfg.Nodes, 8),
+	}
+	tn.Node = New(id, cfg, 1, Deps{
+		Ring:       tn.ring,
+		Transport:  tn.net,
+		Storage:    tn.store,
+		Failpoints: core.NoFailpoints{},
+	})
+	return tn
+}
+
+// msgsOf returns the messages of type T among envs, with their envelopes.
+func msgsOf[T any](envs []core.Envelope) (msgs []T, from []core.Envelope) {
+	for _, env := range envs {
+		if m, ok := env.Msg.(T); ok {
+			msgs = append(msgs, m)
+			from = append(from, env)
+		}
+	}
+	return msgs, from
+}
+
+// wantNoReply fails if any ClientPutResp is among envs.
+func wantNoReply(t *testing.T, when string, envs []core.Envelope) {
+	t.Helper()
+	if resps, _ := msgsOf[core.ClientPutResp](envs); len(resps) != 0 {
+		t.Fatalf("%s: unexpected ClientPutResp %+v", when, resps)
+	}
+}
