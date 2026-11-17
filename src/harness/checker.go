@@ -60,8 +60,34 @@ func CheckReadYourWrites(h *History) []Violation {
 // OK Put, at least W replicas hold an Object whose Clock covers its Dot.
 // Puts with Outcome Failed or Unknown are deliberately not constrained: zero,
 // some, or all N replicas may hold them (property 2c).
+//
+// A replica counts if its Clock covers the Dot, even when the value itself
+// was since replaced by a newer write: the write was stored and is
+// accounted for. Only the key's N replicas are counted, and a crashed
+// replica still counts, since its Storage survives the crash.
 func CheckWriteSafety(h *History, c *Cluster) []Violation {
-	panic("TODO")
+	var out []Violation
+	for _, p := range h.Ops {
+		if p.Kind != OpPut || p.Outcome != core.OK {
+			continue
+		}
+		var holders []core.NodeID
+		for _, id := range c.Replicas(p.Key) {
+			if obj, ok := c.Stored(id, p.Key); ok && obj.Clock.Covers(p.Dot) {
+				holders = append(holders, id)
+			}
+		}
+		if len(holders) < c.Cfg.W {
+			out = append(out, Violation{
+				Property: "2a",
+				Key:      p.Key,
+				Detail: fmt.Sprintf("put by %s (dot %s:%d) is held by %v, want at least W=%d replicas",
+					p.Client, p.Dot.Node, p.Dot.Counter, holders, c.Cfg.W),
+				Ops: []Op{p},
+			})
+		}
+	}
+	return out
 }
 
 // CheckNoLostWrites checks property 4. A value seen as a sibling may be
