@@ -99,14 +99,6 @@ func (n *Node) handleClientPut(msg core.ClientPut) {
 	newObj, dot := dvv.Put(obj, n.id, msg.Ctx, msg.Value)
 	// 3 Write in storage
 	if err := n.deps.Storage.Put(msg.Key, newObj); err != nil {
-		n.deps.Transport.Send(core.Envelope{
-			From: n.id,
-			To:   msg.ReplyTo,
-			Msg: core.ClientPutResp{
-				ID:  msg.ID,
-				Err: "Store failed",
-			},
-		})
 		return
 	}
 	pending := pendingPut{
