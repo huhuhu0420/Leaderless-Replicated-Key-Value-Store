@@ -37,6 +37,9 @@ func (n *Node) forward(to core.NodeID, msg any) {
 func (n *Node) checkPendingPut(pending *pendingPut) {
 	if pending.done == false && len(pending.acked) >= n.cfg.W {
 		pending.done = true
+		if n.hit(core.FPCoordBeforeReply) {
+			return
+		}
 		n.deps.Transport.Send(core.Envelope{
 			From: n.id,
 			To:   pending.client.ReplyTo,
@@ -109,6 +112,9 @@ func (n *Node) handleClientPut(msg core.ClientPut) {
 		})
 		return
 	}
+	if n.hit(core.FPCoordAfterLocalPersist) {
+		return
+	}
 	pending := pendingPut{
 		client: msg,
 		dot:    dot,
@@ -117,6 +123,9 @@ func (n *Node) handleClientPut(msg core.ClientPut) {
 	}
 	// 4 Sends to replicas
 	pending.acked[n.id] = true // self ack
+	if n.hit(core.FPCoordAfterAck) { // hit 1 is the coordinator's own write
+		return
+	}
 	reqID := n.nextID()
 	n.deps.Transport.After(n.id, n.cfg.Timeout, func() {
 		n.onPutTimeout(reqID) // set timeout
@@ -144,10 +153,13 @@ func (n *Node) handleClientPut(msg core.ClientPut) {
 // are ignored.
 func (n *Node) onStoreResp(from core.NodeID, msg core.StoreResp) {
 	pending, ok := n.puts[msg.ID]
-	if !ok {
-		return
+	if !ok || pending.acked[from] {
+		return // unknown request, or a duplicate ack that must not count twice
 	}
 	pending.acked[from] = true
+	if n.hit(core.FPCoordAfterAck) {
+		return
+	}
 	n.checkPendingPut(pending)
 }
 
