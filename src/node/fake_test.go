@@ -51,6 +51,31 @@ func (f *fakeTransport) fireTimers() {
 	}
 }
 
+// fakeFailpoints crashes the node on the nth hit of one failpoint. It only
+// reports the crash; it is the test's job to check that nothing followed.
+type fakeFailpoints struct {
+	name    string
+	nth     int
+	hits    int
+	crashed bool
+}
+
+func (f *fakeFailpoints) Hit(_ core.NodeID, name string) bool {
+	if name != f.name || f.crashed {
+		return false
+	}
+	f.hits++
+	f.crashed = f.hits == f.nth
+	return f.crashed
+}
+
+// crashAt makes n crash on the nth hit of the named failpoint.
+func (n *testNode) crashAt(name string, nth int) *fakeFailpoints {
+	fp := &fakeFailpoints{name: name, nth: nth}
+	n.deps.Failpoints = fp
+	return fp
+}
+
 // testNode is one Node wired to a fake transport and an in-memory storage.
 type testNode struct {
 	*Node

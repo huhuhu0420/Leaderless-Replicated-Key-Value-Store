@@ -17,6 +17,9 @@ func (n *Node) handleStore(from core.NodeID, msg core.StoreReq) {
 	if err := n.deps.Storage.Put(msg.Key, new_obj); err != nil {
 		return
 	}
+	if n.hit(core.FPReplicaBeforeAck) {
+		return
+	}
 	n.deps.Transport.Send(core.Envelope{
 		From: n.id,
 		To:   from,
