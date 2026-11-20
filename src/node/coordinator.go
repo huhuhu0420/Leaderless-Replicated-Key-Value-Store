@@ -231,20 +231,58 @@ func (n *Node) onFetchResp(from core.NodeID, msg core.FetchResp) {
 	}
 	pending.replies[from] = msg.Obj
 	n.checkPendingGet(pending)
+	if len(pending.replies) == n.cfg.N {
+		n.readRepair(pending)
+		delete(n.gets, msg.ID)
+	}
 }
 
 func (n *Node) onGetTimeout(id core.ReqID) {
 	pending, ok := n.gets[id]
-	if !ok || pending.done == true {
+	if !ok {
 		return
 	}
+	if !pending.done {
+		n.deps.Transport.Send(core.Envelope{
+			From: n.id,
+			To:   pending.client.ReplyTo,
+			Msg: core.ClientGetResp{
+				ID:  pending.client.ID,
+				Err: "Timeout",
+			},
+		})
+	}
 	pending.done = true
-	n.deps.Transport.Send(core.Envelope{
-		From: n.id,
-		To:   pending.client.ReplyTo,
-		Msg: core.ClientGetResp{
-			ID:  pending.client.ID,
-			Err: "Timeout",
-		},
-	})
+	n.readRepair(pending)
+	delete(n.gets, id)
+}
+
+func (n *Node) readRepair(pending *pendingGet) {
+	ids := slices.Sorted(maps.Keys(pending.replies))
+	merged := core.Object{}
+	for _, id := range ids {
+		merged = dvv.Sync(merged, pending.replies[id])
+	}
+
+	key := pending.client.Key
+	reqID := n.nextID()
+	for _, id := range ids {
+		if dvv.Equal(pending.replies[id], merged) {
+			continue // no need to repair if the node has full data
+		}
+		if id == n.id { // repair itself
+			local, _ := n.deps.Storage.Get(key)
+			n.deps.Storage.Put(key, dvv.Sync(local, merged))
+			continue
+		}
+		n.deps.Transport.Send(core.Envelope{
+			From: n.id,
+			To:   id,
+			Msg: core.StoreReq{
+				ID:  reqID,
+				Key: key,
+				Obj: merged,
+			},
+		})
+	}
 }
