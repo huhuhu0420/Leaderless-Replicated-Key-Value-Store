@@ -57,7 +57,7 @@ func (m *MemFile) Truncate(size int64) error {
 // of the unsynced data (of a length chosen by rng) reaches the disk.
 func (m *MemFile) Crash(rng *rand.Rand) {
 	n := len(m.pending)
-	size := rng.IntN(n + 1) // 1~n
+	size := rng.IntN(n + 1) // 0~n
 	m.synced = append(m.synced, m.pending[:size]...)
 	m.pending = nil
 }
