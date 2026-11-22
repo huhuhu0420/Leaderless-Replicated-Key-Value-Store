@@ -1,7 +1,11 @@
 // Package storage holds the implementations of core.Storage.
 package storage
 
-import "dynamo/core"
+import (
+	"dynamo/core"
+	"slices"
+	"strings"
+)
 
 // Mem keeps everything in a map and treats it as durable. It is the Sprint 1
 // storage: enough for normal-case operation and network-fault tests, where a
@@ -26,5 +30,20 @@ func (m *Mem) Get(key string) (core.Object, bool) {
 
 func (m *Mem) Put(key string, obj core.Object) error {
 	m.data[key] = obj.Clone()
+	return nil
+}
+
+func (m *Mem) Keys(prefix string) []string {
+	out := []string{}
+	for key := range m.data {
+		if strings.HasPrefix(key, prefix) {
+			out = append(out, key)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+func (m *Mem) Delete(key string) error {
+	delete(m.data, key)
 	return nil
 }

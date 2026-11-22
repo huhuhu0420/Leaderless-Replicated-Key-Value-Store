@@ -2,7 +2,9 @@ package storage
 
 import (
 	"bytes"
+	"errors"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"dynamo/core"
@@ -61,7 +63,7 @@ func fileSize(t *testing.T, f File) int {
 
 func encode(t *testing.T, key, value string, counter uint64) []byte {
 	t.Helper()
-	b, err := encodeRecord(key, object(value, counter))
+	b, err := encodeRecord(record{Key: key, Obj: object(value, counter)})
 	if err != nil {
 		t.Fatalf("encodeRecord: %v", err)
 	}
@@ -86,12 +88,12 @@ func (c *crashOn) Hit(_ core.NodeID, name string) bool {
 
 func TestDecodeRecordRoundTrip(t *testing.T) {
 	b := encode(t, "k", "v1", 3)
-	key, obj, size, ok := decodeRecord(b)
-	if !ok || key != "k" || size != len(b) {
-		t.Fatalf("decodeRecord = (%q, size %d, ok %v), want (k, %d, true)", key, size, ok, len(b))
+	r, size, ok := decodeRecord(b)
+	if !ok || r.Key != "k" || r.Deleted || size != len(b) {
+		t.Fatalf("decodeRecord = (%+v, size %d, ok %v), want (k, %d, true)", r, size, ok, len(b))
 	}
-	if string(obj.Siblings[0].Value) != "v1" || obj.Clock["n1"] != 3 {
-		t.Errorf("decoded object = %+v", obj)
+	if string(r.Obj.Siblings[0].Value) != "v1" || r.Obj.Clock["n1"] != 3 {
+		t.Errorf("decoded object = %+v", r.Obj)
 	}
 }
 
@@ -100,7 +102,7 @@ func TestDecodeRecordRoundTrip(t *testing.T) {
 func TestDecodeRecordRejectsEveryPrefix(t *testing.T) {
 	b := encode(t, "k", "v1", 1)
 	for n := 0; n < len(b); n++ {
-		if _, _, _, ok := decodeRecord(b[:n]); ok {
+		if _, _, ok := decodeRecord(b[:n]); ok {
 			t.Errorf("prefix of %d/%d bytes decoded as a full record", n, len(b))
 		}
 	}
@@ -110,7 +112,7 @@ func TestDecodeRecordRejectsEveryPrefix(t *testing.T) {
 func TestDecodeRecordIgnoresTrailingBytes(t *testing.T) {
 	first := encode(t, "a", "v1", 1)
 	b := append(append([]byte{}, first...), encode(t, "b", "v2", 2)...)
-	if _, _, size, ok := decodeRecord(b); !ok || size != len(first) {
+	if _, size, ok := decodeRecord(b); !ok || size != len(first) {
 		t.Errorf("size = %d (ok %v), want %d", size, ok, len(first))
 	}
 }
@@ -121,7 +123,7 @@ func TestDecodeRecordRejectsCorruptPayload(t *testing.T) {
 	for i := headerSize; i < len(b); i++ {
 		bad := bytes.Clone(b)
 		bad[i] ^= 0x01
-		if _, _, _, ok := decodeRecord(bad); ok {
+		if _, _, ok := decodeRecord(bad); ok {
 			t.Errorf("byte %d flipped, record still accepted", i)
 		}
 	}
@@ -231,7 +233,7 @@ func TestLogFailpointBeforeFsync(t *testing.T) {
 	synced := len(f.synced)
 
 	l.fp = &crashOn{name: core.FPStorageBeforeFsync}
-	if err := l.Put("b", object("vb", 2)); err == nil {
+	if err := l.Put("b", object("vb", 2)); !errors.Is(err, ErrCrashed) {
 		t.Fatal("Put succeeded through a crash")
 	}
 	if len(f.synced) != synced {
@@ -249,7 +251,7 @@ func TestLogFailpointMidRecord(t *testing.T) {
 	good := fileSize(t, f)
 
 	l.fp = &crashOn{name: core.FPStorageMidRecord}
-	if err := l.Put("b", object("vb", 2)); err == nil {
+	if err := l.Put("b", object("vb", 2)); !errors.Is(err, ErrCrashed) {
 		t.Fatal("Put succeeded through a crash")
 	}
 	if len(f.pending) == 0 || len(f.pending) >= len(encode(t, "b", "vb", 2)) {
@@ -326,6 +328,152 @@ func TestLogCorruptLastRecord(t *testing.T) {
 	wantValue(t, l, "b", "")
 	if got := fileSize(t, f); got != len(a) {
 		t.Errorf("file is %d bytes, want %d", got, len(a))
+	}
+}
+
+// ---- Delete (tombstones) ----
+
+// Delete removes the key from Get and Keys right away, and the tombstone is
+// synced before Delete returns.
+func TestLogDelete(t *testing.T) {
+	f := &MemFile{}
+	l := openLog(t, f)
+	put(t, l, "a", "va", 1)
+	put(t, l, "b", "vb", 2)
+
+	if err := l.Delete("a"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	wantValue(t, l, "a", "")
+	wantValue(t, l, "b", "vb")
+	if got := l.Keys(""); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("Keys = %v, want [b]", got)
+	}
+	if len(f.pending) != 0 {
+		t.Errorf("%d bytes still pending after Delete, want tombstone synced", len(f.pending))
+	}
+}
+
+// A deleted key stays deleted after reopen: replay must apply the tombstone,
+// not store an empty object under the key.
+func TestLogDeleteSurvivesReopen(t *testing.T) {
+	f := &MemFile{}
+	l := openLog(t, f)
+	put(t, l, "a", "va", 1)
+	put(t, l, "b", "vb", 2)
+	if err := l.Delete("a"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	l = openLog(t, f)
+	wantValue(t, l, "a", "")
+	wantValue(t, l, "b", "vb")
+	if got := l.Keys(""); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("Keys after reopen = %v, want [b]", got)
+	}
+}
+
+// Put after Delete brings the key back, and so does replay, since the later
+// record wins.
+func TestLogPutAfterDelete(t *testing.T) {
+	f := &MemFile{}
+	l := openLog(t, f)
+	put(t, l, "a", "v1", 1)
+	if err := l.Delete("a"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	put(t, l, "a", "v2", 2)
+	wantValue(t, l, "a", "v2")
+
+	l = openLog(t, f)
+	wantValue(t, l, "a", "v2")
+}
+
+// Deleting a key that is not stored succeeds and writes nothing.
+func TestLogDeleteMissingKey(t *testing.T) {
+	f := &MemFile{}
+	l := openLog(t, f)
+	put(t, l, "a", "va", 1)
+	size := fileSize(t, f)
+
+	if err := l.Delete("nope"); err != nil {
+		t.Errorf("Delete of a missing key = %v, want nil", err)
+	}
+	if got := fileSize(t, f); got != size {
+		t.Errorf("file grew from %d to %d bytes", size, got)
+	}
+	wantValue(t, l, "a", "va")
+}
+
+// A crash while writing the tombstone: Delete fails, the key is still
+// visible, and after recovery the key is still there (the torn tombstone
+// is truncated, not applied).
+func TestLogDeleteCrash(t *testing.T) {
+	for _, fp := range []string{core.FPStorageMidRecord, core.FPStorageBeforeFsync} {
+		t.Run(fp, func(t *testing.T) {
+			f := &MemFile{}
+			l := openLog(t, f)
+			put(t, l, "a", "va", 1)
+
+			l.fp = &crashOn{name: fp}
+			if err := l.Delete("a"); !errors.Is(err, ErrCrashed) {
+				t.Fatalf("Delete = %v, want ErrCrashed", err)
+			}
+			wantValue(t, l, "a", "va")
+
+			f.Crash(rand.New(rand.NewPCG(1, 2)))
+			if fp == core.FPStorageMidRecord {
+				// MidRecord never writes the whole tombstone, so even if every
+				// pending byte reached the disk the key must come back.
+				wantValue(t, openLog(t, f), "a", "va")
+			} else {
+				// BeforeFsync: the tombstone may or may not have reached the
+				// disk; either way recovery yields a valid state.
+				l = openLog(t, f)
+				if obj, ok := l.Get("a"); ok && (len(obj.Siblings) != 1 || string(obj.Siblings[0].Value) != "va") {
+					t.Errorf("Get(a) after recovery = %+v, want va or absent", obj)
+				}
+			}
+		})
+	}
+}
+
+// ---- Keys ----
+
+// Keys returns only matching keys, sorted, whatever the insertion order.
+func TestLogKeysPrefixSorted(t *testing.T) {
+	l := openLog(t, &MemFile{})
+	for i, k := range []string{"hint/n3/b", "user", "hint/n2/z", "hint/n3/a", "hint/n30/x"} {
+		put(t, l, k, "v", uint64(i+1))
+	}
+
+	cases := []struct {
+		prefix string
+		want   []string
+	}{
+		{"hint/n3/", []string{"hint/n3/a", "hint/n3/b"}},
+		{"hint/", []string{"hint/n2/z", "hint/n3/a", "hint/n3/b", "hint/n30/x"}},
+		{"", []string{"hint/n2/z", "hint/n3/a", "hint/n3/b", "hint/n30/x", "user"}},
+		{"missing/", nil},
+	}
+	for _, c := range cases {
+		if got := l.Keys(c.prefix); len(got) != len(c.want) || !slices.Equal(got, c.want) {
+			t.Errorf("Keys(%q) = %v, want %v", c.prefix, got, c.want)
+		}
+	}
+}
+
+// Keys after reopen sees exactly what replay rebuilt.
+func TestLogKeysAfterReopen(t *testing.T) {
+	f := &MemFile{}
+	l := openLog(t, f)
+	put(t, l, "hint/n2/a", "v", 1)
+	put(t, l, "hint/n2/b", "v", 2)
+	put(t, l, "k", "v", 3)
+
+	l = openLog(t, f)
+	if got := l.Keys("hint/"); !slices.Equal(got, []string{"hint/n2/a", "hint/n2/b"}) {
+		t.Errorf("Keys(hint/) after reopen = %v", got)
 	}
 }
 
