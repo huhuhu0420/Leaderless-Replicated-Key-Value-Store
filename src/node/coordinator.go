@@ -84,7 +84,7 @@ func (n *Node) checkPendingGet(pending *pendingGet) {
 //  2. obj, dot := dvv.Put(local object, n.id, msg.Ctx, msg.Value)
 //  3. Persist obj locally. Failpoint FPCoordAfterLocalPersist.
 //     The local write counts as the first ack.
-//  4. Send StoreReq{obj} to the other N-1 replicas; arm the timeout.
+//  4. Send StoreReq{obj} to the other N-1 replicas; schedule the timeout.
 //
 // Step 3 must come before step 4: if a remote replica stored a Dot that this
 // node then lost in a crash, the node would assign the same Dot again.
@@ -157,6 +157,9 @@ func (n *Node) handleClientPut(msg core.ClientPut) {
 // ok to the client (failpoint FPCoordBeforeReply). Late and duplicate acks
 // are ignored.
 func (n *Node) onStoreResp(from core.NodeID, msg core.StoreResp) {
+	if n.onHandoffAck(msg.ID) {
+		return // the ack was for a hint this node handed off, not a client write
+	}
 	pending, ok := n.puts[msg.ID]
 	if !ok || pending.acked[from] {
 		return // unknown request, or a duplicate ack that must not count twice
@@ -214,7 +217,7 @@ func (n *Node) onHintTimeout(id core.ReqID) {
 
 // handleClientGet coordinates a read: forward if not a replica of the key,
 // otherwise send FetchReq to the other N-1 replicas, count the local object
-// as the first reply, and arm the timeout.
+// as the first reply, and schedule the timeout.
 func (n *Node) handleClientGet(msg core.ClientGet) {
 	nodes := n.deps.Ring.PreferenceList(msg.Key, n.cfg.N)
 	// 1 Check ownership

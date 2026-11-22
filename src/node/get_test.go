@@ -239,7 +239,7 @@ func TestGetTimeout(t *testing.T) {
 	id := fetchID(t, get(n, msg), msg)
 
 	if len(n.net.timers) == 0 {
-		t.Fatal("no timeout armed after ClientGet")
+		t.Fatal("no timeout scheduled after ClientGet")
 	}
 	n.net.fireTimers()
 

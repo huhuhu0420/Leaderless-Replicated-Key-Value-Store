@@ -205,7 +205,7 @@ func TestPutTimeout(t *testing.T) {
 	reqs, _ := msgsOf[core.StoreReq](put(n, msg))
 
 	if len(n.net.timers) == 0 {
-		t.Fatal("no timeout armed after ClientPut")
+		t.Fatal("no timeout scheduled after ClientPut")
 	}
 	n.net.fireTimers()
 
