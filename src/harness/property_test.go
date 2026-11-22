@@ -73,10 +73,13 @@ func (w workload) run(c *Cluster, seed int64) *History {
 
 var defaultWorkload = workload{clients: 4, ops: 30, keys: []string{"a", "b", "c"}}
 
-// checkStrict runs the Sprint 1 checkers and reports every violation.
+// checkStrict runs the history checkers for a strict-quorum run (properties
+// 1, 2a and 4) and reports every violation.
 func checkStrict(t *testing.T, h *History, c *Cluster) {
 	t.Helper()
-	vs := append(CheckReadYourWrites(h), CheckWriteSafety(h, c)...)
+	vs := CheckReadYourWrites(h)
+	vs = append(vs, CheckWriteSafety(h, c)...)
+	vs = append(vs, CheckNoLostWrites(h)...)
 	for _, v := range vs {
 		t.Errorf("property %s on key %q: %s", v.Property, v.Key, v.Detail)
 	}
@@ -140,4 +143,23 @@ func TestPropertyOneCatchesNonStrictQuorum(t *testing.T) {
 		}
 	}
 	t.Fatalf("no stale read found in %d seeds with R=W=1; the checker may be blind", seeds)
+}
+
+// Weak mode: with R+W <= N property 1 is not promised, but properties 2a
+// and 4 still are, even under message loss and heavy reordering.
+func TestPropertiesNonStrictQuorum(t *testing.T) {
+	cfg := cfg5()
+	cfg.R, cfg.W = 1, 1
+	forEachSeed(t, func(t *testing.T, seed int64) {
+		c := NewCluster(cfg, seed)
+		c.Net.SetFaults(simnet.Faults{
+			DropRate: 0.1, DupRate: 0.1,
+			MinDelay: time.Millisecond, MaxDelay: 30 * time.Millisecond,
+		})
+		h := defaultWorkload.run(c, seed)
+		vs := append(CheckWriteSafety(h, c), CheckNoLostWrites(h)...)
+		for _, v := range vs {
+			t.Errorf("property %s on key %q: %s", v.Property, v.Key, v.Detail)
+		}
+	})
 }
