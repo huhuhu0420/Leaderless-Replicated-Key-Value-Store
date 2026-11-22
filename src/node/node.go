@@ -72,6 +72,12 @@ func (n *Node) Handle(env core.Envelope) {
 	}
 }
 
+// hit reports whether the test just crashed this node at the named
+// failpoint. If it returns true the caller must return immediately.
+func (n *Node) hit(name string) bool {
+	return n.deps.Failpoints.Hit(n.id, name)
+}
+
 // nextID returns a fresh ReqID for a request this node originates.
 func (n *Node) nextID() core.ReqID {
 	n.seq++

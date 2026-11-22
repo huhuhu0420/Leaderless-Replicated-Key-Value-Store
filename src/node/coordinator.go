@@ -37,6 +37,9 @@ func (n *Node) forward(to core.NodeID, msg any) {
 func (n *Node) checkPendingPut(pending *pendingPut) {
 	if pending.done == false && len(pending.acked) >= n.cfg.W {
 		pending.done = true
+		if n.hit(core.FPCoordBeforeReply) {
+			return
+		}
 		n.deps.Transport.Send(core.Envelope{
 			From: n.id,
 			To:   pending.client.ReplyTo,
@@ -101,6 +104,9 @@ func (n *Node) handleClientPut(msg core.ClientPut) {
 	if err := n.deps.Storage.Put(msg.Key, newObj); err != nil {
 		return
 	}
+	if n.hit(core.FPCoordAfterLocalPersist) {
+		return
+	}
 	pending := pendingPut{
 		client: msg,
 		dot:    dot,
@@ -109,6 +115,9 @@ func (n *Node) handleClientPut(msg core.ClientPut) {
 	}
 	// 4 Sends to replicas
 	pending.acked[n.id] = true // self ack
+	if n.hit(core.FPCoordAfterAck) { // hit 1 is the coordinator's own write
+		return
+	}
 	reqID := n.nextID()
 	n.deps.Transport.After(n.id, n.cfg.Timeout, func() {
 		n.onPutTimeout(reqID) // set timeout
@@ -136,10 +145,13 @@ func (n *Node) handleClientPut(msg core.ClientPut) {
 // are ignored.
 func (n *Node) onStoreResp(from core.NodeID, msg core.StoreResp) {
 	pending, ok := n.puts[msg.ID]
-	if !ok {
-		return
+	if !ok || pending.acked[from] {
+		return // unknown request, or a duplicate ack that must not count twice
 	}
 	pending.acked[from] = true
+	if n.hit(core.FPCoordAfterAck) {
+		return
+	}
 	n.checkPendingPut(pending)
 }
 
@@ -223,20 +235,58 @@ func (n *Node) onFetchResp(from core.NodeID, msg core.FetchResp) {
 	}
 	pending.replies[from] = msg.Obj
 	n.checkPendingGet(pending)
+	if len(pending.replies) == n.cfg.N {
+		n.readRepair(pending)
+		delete(n.gets, msg.ID)
+	}
 }
 
 func (n *Node) onGetTimeout(id core.ReqID) {
 	pending, ok := n.gets[id]
-	if !ok || pending.done == true {
+	if !ok {
 		return
 	}
+	if !pending.done {
+		n.deps.Transport.Send(core.Envelope{
+			From: n.id,
+			To:   pending.client.ReplyTo,
+			Msg: core.ClientGetResp{
+				ID:  pending.client.ID,
+				Err: "Timeout",
+			},
+		})
+	}
 	pending.done = true
-	n.deps.Transport.Send(core.Envelope{
-		From: n.id,
-		To:   pending.client.ReplyTo,
-		Msg: core.ClientGetResp{
-			ID:  pending.client.ID,
-			Err: "Timeout",
-		},
-	})
+	n.readRepair(pending)
+	delete(n.gets, id)
+}
+
+func (n *Node) readRepair(pending *pendingGet) {
+	ids := slices.Sorted(maps.Keys(pending.replies))
+	merged := core.Object{}
+	for _, id := range ids {
+		merged = dvv.Sync(merged, pending.replies[id])
+	}
+
+	key := pending.client.Key
+	reqID := n.nextID()
+	for _, id := range ids {
+		if dvv.Equal(pending.replies[id], merged) {
+			continue // no need to repair if the node has full data
+		}
+		if id == n.id { // repair itself
+			local, _ := n.deps.Storage.Get(key)
+			n.deps.Storage.Put(key, dvv.Sync(local, merged))
+			continue
+		}
+		n.deps.Transport.Send(core.Envelope{
+			From: n.id,
+			To:   id,
+			Msg: core.StoreReq{
+				ID:  reqID,
+				Key: key,
+				Obj: merged,
+			},
+		})
+	}
 }
