@@ -1,6 +1,7 @@
 package node
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 type fakeTransport struct {
 	sent     []core.Envelope
 	timers   []func()
+	delays   []time.Duration // delays[i] is the d timers[i] was scheduled with
 	handlers map[core.NodeID]core.Handler
 }
 
@@ -31,6 +33,7 @@ func (f *fakeTransport) Send(env core.Envelope) { f.sent = append(f.sent, env) }
 
 func (f *fakeTransport) After(owner core.NodeID, d time.Duration, fn func()) {
 	f.timers = append(f.timers, fn)
+	f.delays = append(f.delays, d)
 }
 
 func (f *fakeTransport) Now() time.Duration { return 0 }
@@ -45,8 +48,27 @@ func (f *fakeTransport) take() []core.Envelope {
 // fireTimers runs every pending timer, as if all timeouts had elapsed.
 func (f *fakeTransport) fireTimers() {
 	timers := f.timers
-	f.timers = nil
+	f.timers, f.delays = nil, nil
 	for _, fn := range timers {
+		fn()
+	}
+}
+
+// fireTimersUpTo runs, in scheduling order, only the pending timers
+// scheduled with a delay of at most d, and keeps the rest.
+func (f *fakeTransport) fireTimersUpTo(d time.Duration) {
+	var due []func()
+	var keptT []func()
+	var keptD []time.Duration
+	for i, fn := range f.timers {
+		if f.delays[i] <= d {
+			due = append(due, fn)
+		} else {
+			keptT, keptD = append(keptT, fn), append(keptD, f.delays[i])
+		}
+	}
+	f.timers, f.delays = keptT, keptD
+	for _, fn := range due {
 		fn()
 	}
 }
@@ -76,11 +98,12 @@ func (n *testNode) crashAt(name string, nth int) *fakeFailpoints {
 	return fp
 }
 
-// testNode is one Node wired to a fake transport and an in-memory storage.
+// testNode is one Node wired to a fake transport and in-memory storages.
 type testNode struct {
 	*Node
 	net   *fakeTransport
 	store *storage.Mem
+	hints *storage.Mem
 	ring  *ring.Ring
 }
 
@@ -88,6 +111,7 @@ func newTestNode(id core.NodeID, cfg core.Config) *testNode {
 	tn := &testNode{
 		net:   &fakeTransport{},
 		store: storage.NewMem(),
+		hints: storage.NewMem(),
 		ring:  ring.New(cfg.Nodes, 8),
 	}
 	tn.Node = New(id, cfg, 1, Deps{
@@ -95,8 +119,20 @@ func newTestNode(id core.NodeID, cfg core.Config) *testNode {
 		Transport:  tn.net,
 		Storage:    tn.store,
 		Failpoints: core.NoFailpoints{},
+		Hints:      tn.hints,
 	})
 	return tn
+}
+
+// hintValues is storedValues for the hint n keeps for replica.
+func hintValues(n *testNode, replica core.NodeID, key string) []string {
+	obj, _ := n.hints.Get(hintKey(replica, key))
+	out := []string{}
+	for _, s := range obj.Siblings {
+		out = append(out, string(s.Value))
+	}
+	slices.Sort(out)
+	return out
 }
 
 // msgsOf returns the messages of type T among envs, with their envelopes.

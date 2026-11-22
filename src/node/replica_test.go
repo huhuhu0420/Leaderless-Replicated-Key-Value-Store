@@ -98,6 +98,102 @@ func TestStoreStaleDoesNotRegress(t *testing.T) {
 	}
 }
 
+// storeHint delivers a StoreReq from n1 asking n2 to stand in for replica.
+func storeHint(n *testNode, key string, obj core.Object, replica core.NodeID) []core.Envelope {
+	n.Handle(core.Envelope{From: "n1", To: "n2", Msg: core.StoreReq{ID: storeID, Key: key, Obj: obj, Hint: replica}})
+	return n.net.take()
+}
+
+// A hinted write goes to the hint storage, not the data storage, so a Get on
+// the stand-in does not see it, and it is still acked.
+func TestStoreHintKeptApart(t *testing.T) {
+	n := newTestNode("n2", cfg3(2))
+	obj, _ := dvv.Put(core.Object{}, "n1", nil, []byte("v1"))
+
+	wantAck(t, storeHint(n, "k", obj, "n3"))
+
+	if keys := n.store.Keys(""); len(keys) != 0 {
+		t.Errorf("data storage has %v, want nothing", keys)
+	}
+	got, ok := n.hints.Get(hintKey("n3", "k"))
+	if !ok || !dvv.Equal(got, obj) {
+		t.Errorf("hint = %+v (found %v), want %+v", got, ok, obj)
+	}
+	if keys := n.hints.Keys(""); !slices.Equal(keys, []string{"n3/k"}) {
+		t.Errorf("hint keys = %v, want [n3/k]", keys)
+	}
+}
+
+// A client key that looks like a hint key is ordinary data: it lands in the
+// data storage and the handoff never sees it.
+func TestStoreHintLikeKeyIsData(t *testing.T) {
+	n := newTestNode("n2", cfg3(2))
+	obj, _ := dvv.Put(core.Object{}, "n1", nil, []byte("v1"))
+
+	wantAck(t, store(n, hintKey("n3", "k"), obj))
+
+	if keys := n.hints.Keys(""); len(keys) != 0 {
+		t.Errorf("hint keys = %v, want none", keys)
+	}
+	if len(n.net.timers) != 0 {
+		t.Errorf("handoff timer scheduled for a client key")
+	}
+}
+
+// A second hint for the same replica and key is merged into the first, so
+// concurrent writes both survive until the handoff.
+func TestStoreHintMerges(t *testing.T) {
+	n := newTestNode("n2", cfg3(2))
+	a, _ := dvv.Put(core.Object{}, "n1", nil, []byte("a"))
+	b, _ := dvv.Put(core.Object{}, "n3", nil, []byte("b"))
+
+	wantAck(t, storeHint(n, "k", a, "n4"))
+	wantAck(t, storeHint(n, "k", b, "n4"))
+
+	if got := hintValues(n, "n4", "k"); !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("hint values = %v, want [a b]", got)
+	}
+}
+
+// Hints for different replicas of the same key stay separate, and none of
+// them touches the stand-in's own copy of the key.
+func TestStoreHintPerReplica(t *testing.T) {
+	n := newTestNode("n2", cfg3(2))
+	own, _ := dvv.Put(core.Object{}, "n2", nil, []byte("own"))
+	n.store.Put("k", own)
+	a, _ := dvv.Put(core.Object{}, "n1", nil, []byte("a"))
+	b, _ := dvv.Put(core.Object{}, "n1", nil, []byte("b"))
+
+	wantAck(t, storeHint(n, "k", a, "n3"))
+	wantAck(t, storeHint(n, "k", b, "n4"))
+
+	if got := storedValues(n, "k"); !slices.Equal(got, []string{"own"}) {
+		t.Errorf("own copy = %v, want [own]", got)
+	}
+	if got := hintValues(n, "n3", "k"); !slices.Equal(got, []string{"a"}) {
+		t.Errorf("hint for n3 = %v, want [a]", got)
+	}
+	if got := hintValues(n, "n4", "k"); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("hint for n4 = %v, want [b]", got)
+	}
+}
+
+// A hint naming the receiver itself is just a normal write: there is no one
+// to hand it off to.
+func TestStoreHintForSelf(t *testing.T) {
+	n := newTestNode("n2", cfg3(2))
+	obj, _ := dvv.Put(core.Object{}, "n1", nil, []byte("v1"))
+
+	wantAck(t, storeHint(n, "k", obj, "n2"))
+
+	if got := storedValues(n, "k"); !slices.Equal(got, []string{"v1"}) {
+		t.Errorf("stored values = %v, want [v1]", got)
+	}
+	if keys := n.hints.Keys(""); len(keys) != 0 {
+		t.Errorf("hint keys = %v, want none", keys)
+	}
+}
+
 // failingStorage rejects every Put.
 type failingStorage struct{}
 
