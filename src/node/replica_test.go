@@ -103,6 +103,8 @@ type failingStorage struct{}
 
 func (failingStorage) Get(string) (core.Object, bool) { return core.Object{}, false }
 func (failingStorage) Put(string, core.Object) error  { return errors.New("disk full") }
+func (failingStorage) Keys(string) []string           { return nil }
+func (failingStorage) Delete(string) error            { return errors.New("disk full") }
 
 // Abnormal: if the object could not be persisted the replica must not ack.
 func TestStoreNoAckOnStorageError(t *testing.T) {
