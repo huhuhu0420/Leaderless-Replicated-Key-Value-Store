@@ -14,6 +14,11 @@ type pendingPut struct {
 	dot    core.Dot
 	acked  map[core.NodeID]bool // a set, so a duplicated StoreResp counts once
 	done   bool                 // client already answered
+
+	// Sloppy quorum only.
+	obj      core.Object   // what the replicas were sent, resent to stand-ins
+	replicas []core.NodeID // the key's first N nodes
+	fallback []core.NodeID // unused nodes after the first N, in ring order
 }
 
 // pendingGet is a read this node is coordinating.
@@ -114,7 +119,7 @@ func (n *Node) handleClientPut(msg core.ClientPut) {
 		done:   false,
 	}
 	// 4 Sends to replicas
-	pending.acked[n.id] = true // self ack
+	pending.acked[n.id] = true       // self ack
 	if n.hit(core.FPCoordAfterAck) { // hit 1 is the coordinator's own write
 		return
 	}
@@ -122,6 +127,14 @@ func (n *Node) handleClientPut(msg core.ClientPut) {
 	n.deps.Transport.After(n.id, n.cfg.Timeout, func() {
 		n.onPutTimeout(reqID) // set timeout
 	})
+	if n.cfg.Sloppy {
+		pending.obj = newObj
+		pending.replicas = nodes
+		pending.fallback = n.deps.Ring.PreferenceList(msg.Key, len(n.cfg.Nodes))[len(nodes):]
+		n.deps.Transport.After(n.id, n.cfg.Timeout/2, func() {
+			n.onHintTimeout(reqID)
+		})
+	}
 	n.puts[reqID] = &pending
 	for i := range len(nodes) {
 		if nodes[i] == n.id {
@@ -171,6 +184,32 @@ func (n *Node) onPutTimeout(id core.ReqID) {
 			Err: "Timeout",
 		},
 	})
+}
+
+// onHintTimeout runs halfway to the put timeout when Config.Sloppy is set.
+// Every replica that has not acked by then is presumed down, and the write
+// goes to the next unused fallback node instead.
+func (n *Node) onHintTimeout(id core.ReqID) {
+	pending, ok := n.puts[id]
+	if !ok || pending.done {
+		return
+	}
+	for _, replica := range pending.replicas {
+		if pending.acked[replica] {
+			continue
+		}
+		if len(pending.fallback) == 0 {
+			return // every other node is already in use
+		}
+		standIn := pending.fallback[0]
+		pending.fallback = pending.fallback[1:]
+		n.forward(standIn, core.StoreReq{
+			ID:   id,
+			Key:  pending.client.Key,
+			Obj:  pending.obj,
+			Hint: replica, // standIn keeps the write for replica
+		})
+	}
 }
 
 // handleClientGet coordinates a read: forward if not a replica of the key,

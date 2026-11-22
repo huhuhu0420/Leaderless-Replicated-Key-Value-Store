@@ -17,6 +17,7 @@ type Config struct {
 	Nodes   []NodeID      // static membership
 	N, R, W int           // replicas per key, read quorum, write quorum
 	Timeout time.Duration // coordinator gives up on an operation after this long
+	Sloppy  bool          // enable sloppy quorum
 }
 
 // Strict reports whether R + W > N, i.e. whether property 1

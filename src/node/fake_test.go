@@ -15,6 +15,7 @@ import (
 type fakeTransport struct {
 	sent     []core.Envelope
 	timers   []func()
+	delays   []time.Duration // delays[i] is the d timers[i] was armed with
 	handlers map[core.NodeID]core.Handler
 }
 
@@ -31,6 +32,7 @@ func (f *fakeTransport) Send(env core.Envelope) { f.sent = append(f.sent, env) }
 
 func (f *fakeTransport) After(owner core.NodeID, d time.Duration, fn func()) {
 	f.timers = append(f.timers, fn)
+	f.delays = append(f.delays, d)
 }
 
 func (f *fakeTransport) Now() time.Duration { return 0 }
@@ -45,8 +47,27 @@ func (f *fakeTransport) take() []core.Envelope {
 // fireTimers runs every pending timer, as if all timeouts had elapsed.
 func (f *fakeTransport) fireTimers() {
 	timers := f.timers
-	f.timers = nil
+	f.timers, f.delays = nil, nil
 	for _, fn := range timers {
+		fn()
+	}
+}
+
+// fireTimersUpTo runs, in arming order, only the pending timers armed with
+// a delay of at most d, and keeps the rest.
+func (f *fakeTransport) fireTimersUpTo(d time.Duration) {
+	var due []func()
+	var keptT []func()
+	var keptD []time.Duration
+	for i, fn := range f.timers {
+		if f.delays[i] <= d {
+			due = append(due, fn)
+		} else {
+			keptT, keptD = append(keptT, fn), append(keptD, f.delays[i])
+		}
+	}
+	f.timers, f.delays = keptT, keptD
+	for _, fn := range due {
 		fn()
 	}
 }

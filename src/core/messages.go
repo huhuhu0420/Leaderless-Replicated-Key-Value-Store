@@ -66,9 +66,10 @@ type ClientGetResp struct {
 // associative and idempotent, duplicated and reordered StoreReqs are harmless.
 // Read repair reuses this message.
 type StoreReq struct {
-	ID  ReqID
-	Key string
-	Obj Object
+	ID   ReqID
+	Key  string
+	Obj  Object
+	Hint NodeID
 }
 
 type StoreResp struct {
