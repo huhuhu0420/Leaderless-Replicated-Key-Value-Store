@@ -29,7 +29,8 @@ type Cluster struct {
 	ring     *ring.Ring                 // shared by all nodes; membership is static
 	nodes    map[core.NodeID]*node.Node // nil entry while crashed
 	storages map[core.NodeID]core.Storage
-	epochs   map[core.NodeID]uint64 // epoch of the current (or last) incarnation
+	hints    map[core.NodeID]core.Storage // sloppy quorum hints; kept on crash like storages
+	epochs   map[core.NodeID]uint64       // epoch of the current (or last) incarnation
 	fps      *failpoints
 }
 
@@ -45,6 +46,7 @@ func NewCluster(cfg core.Config, seed int64) *Cluster {
 		ring:     ring.New(cfg.Nodes, vnodes),
 		nodes:    make(map[core.NodeID]*node.Node),
 		storages: make(map[core.NodeID]core.Storage),
+		hints:    make(map[core.NodeID]core.Storage),
 		epochs:   make(map[core.NodeID]uint64),
 	}
 	c.fps = &failpoints{
@@ -54,6 +56,7 @@ func NewCluster(cfg core.Config, seed int64) *Cluster {
 	}
 	for _, id := range cfg.Nodes { // a slice, so the start order is fixed
 		c.storages[id] = storage.NewMem()
+		c.hints[id] = storage.NewMem()
 		c.start(id)
 	}
 	return c
@@ -67,6 +70,7 @@ func (c *Cluster) start(id core.NodeID) {
 		Ring:       c.ring,
 		Transport:  c.Net,
 		Storage:    c.storages[id],
+		Hints:      c.hints[id],
 		Failpoints: c.fps,
 	})
 	n.Start()
