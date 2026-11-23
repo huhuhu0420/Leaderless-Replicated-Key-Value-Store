@@ -35,10 +35,21 @@ type workload struct {
 }
 
 // run drives the workload on c until the network is idle and returns the
-// History. Each client issues its next op from the done callback of the
-// previous one. A Put is sent with the context of that client's latest Get
-// on the key, and every Put writes a unique value ("c2-#5").
+// History.
 func (w workload) run(c *Cluster, seed int64) *History {
+	h := w.start(c, seed)
+	c.Net.RunUntilIdle()
+	return h
+}
+
+// start issues each client's first op and returns the History, without
+// running the network. Fault tests use it to crash nodes mid-run.
+//
+// Each client issues its next op from the done callback of the previous
+// one, through a random live node. A Put is sent with the context of that
+// client's latest Get on the key, and every Put writes a unique value
+// ("c2-#5").
+func (w workload) start(c *Cluster, seed int64) *History {
 	rng := rand.New(rand.NewSource(seed))
 	h := &History{}
 	for i := 0; i < w.clients; i++ {
@@ -52,7 +63,10 @@ func (w workload) run(c *Cluster, seed int64) *History {
 				return
 			}
 			key := w.keys[rng.Intn(len(w.keys))]
-			via := c.Cfg.Nodes[rng.Intn(len(c.Cfg.Nodes))] // any node; it forwards if needed
+			// Any live node; it forwards if needed. A request to a
+			// dead node is just lost, which tests nothing.
+			live := c.live()
+			via := live[rng.Intn(len(live))]
 			if rng.Intn(2) == 0 {
 				value := fmt.Appendf(nil, "%s-#%d", id, n)
 				r.Put(via, key, value, ctxs[key], func(client.PutResult) { next(n + 1) })
@@ -67,7 +81,6 @@ func (w workload) run(c *Cluster, seed int64) *History {
 		}
 		next(0)
 	}
-	c.Net.RunUntilIdle()
 	return h
 }
 

@@ -106,6 +106,17 @@ func (c *Cluster) CrashAt(id core.NodeID, failpoint string, nth int) {
 	c.fps.crashOn[k] = c.fps.hits[k] + nth
 }
 
+// live returns the running nodes, in config order.
+func (c *Cluster) live() []core.NodeID {
+	var out []core.NodeID
+	for _, id := range c.Cfg.Nodes {
+		if c.nodes[id] != nil {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // NewClient returns a client endpoint attached to the cluster's network.
 //
 // Its timeout is twice the cluster's Timeout. The coordinator waits up to
