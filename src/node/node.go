@@ -12,12 +12,17 @@ import (
 type Deps struct {
 	Ring       *ring.Ring
 	Transport  core.Transport
-	Storage    core.Storage
+	Storage    core.Storage // client data, never deleted
 	Failpoints core.Failpoints
+
+	// Hints holds the writes for other replicas, until they are handed off.
+	// Kept apart from Storage so hint keys cannot collide with client keys.
+	// Required when Config.Sloppy is set.
+	Hints core.Storage
 }
 
 // Node holds only volatile state. Everything that must survive a crash goes
-// through Deps.Storage.
+// through Deps.Storage or Deps.Hints.
 type Node struct {
 	id    core.NodeID
 	cfg   core.Config
@@ -28,11 +33,17 @@ type Node struct {
 	puts map[core.ReqID]*pendingPut
 	gets map[core.ReqID]*pendingGet
 	seen map[core.ReqID]bool
+
+	handoffs         map[core.ReqID]handoff // hints sent in the current round
+	handoffScheduled bool                   // handoff timer pending
 }
 
 // New builds a node. epoch must be larger than in any earlier incarnation of
 // the same id; the harness counts restarts to provide it.
 func New(id core.NodeID, cfg core.Config, epoch uint64, deps Deps) *Node {
+	if cfg.Sloppy && deps.Hints == nil {
+		panic("node: Config.Sloppy requires Deps.Hints")
+	}
 	return &Node{
 		id:    id,
 		cfg:   cfg,
@@ -42,12 +53,16 @@ func New(id core.NodeID, cfg core.Config, epoch uint64, deps Deps) *Node {
 		puts:  make(map[core.ReqID]*pendingPut),
 		gets:  make(map[core.ReqID]*pendingGet),
 		seen:  make(map[core.ReqID]bool),
+
+		handoffs: make(map[core.ReqID]handoff),
 	}
 }
 
-// Start registers the node's handler on the Transport.
+// Start registers the node's handler on the Transport, and resumes handing
+// off any hints that survived a crash.
 func (n *Node) Start() {
 	n.deps.Transport.Register(n.id, n.Handle)
+	n.scheduleHandoff()
 }
 
 // Handle dispatches on the type of env.Msg:
@@ -70,6 +85,12 @@ func (n *Node) Handle(env core.Envelope) {
 	case core.FetchResp:
 		n.onFetchResp(env.From, v)
 	}
+}
+
+// hit reports whether the test just crashed this node at the named
+// failpoint. If it returns true the caller must return immediately.
+func (n *Node) hit(name string) bool {
+	return n.deps.Failpoints.Hit(n.id, name)
 }
 
 // nextID returns a fresh ReqID for a request this node originates.

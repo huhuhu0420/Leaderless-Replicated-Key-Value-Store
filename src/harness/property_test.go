@@ -35,10 +35,21 @@ type workload struct {
 }
 
 // run drives the workload on c until the network is idle and returns the
-// History. Each client issues its next op from the done callback of the
-// previous one. A Put is sent with the context of that client's latest Get
-// on the key, and every Put writes a unique value ("c2-#5").
+// History.
 func (w workload) run(c *Cluster, seed int64) *History {
+	h := w.start(c, seed)
+	c.Net.RunUntilIdle()
+	return h
+}
+
+// start issues each client's first op and returns the History, without
+// running the network. Fault tests use it to crash nodes mid-run.
+//
+// Each client issues its next op from the done callback of the previous
+// one, through a random live node. A Put is sent with the context of that
+// client's latest Get on the key, and every Put writes a unique value
+// ("c2-#5").
+func (w workload) start(c *Cluster, seed int64) *History {
 	rng := rand.New(rand.NewSource(seed))
 	h := &History{}
 	for i := 0; i < w.clients; i++ {
@@ -52,7 +63,10 @@ func (w workload) run(c *Cluster, seed int64) *History {
 				return
 			}
 			key := w.keys[rng.Intn(len(w.keys))]
-			via := c.Cfg.Nodes[rng.Intn(len(c.Cfg.Nodes))] // any node; it forwards if needed
+			// Any live node; it forwards if needed. A request to a
+			// dead node is just lost, which tests nothing.
+			live := c.live()
+			via := live[rng.Intn(len(live))]
 			if rng.Intn(2) == 0 {
 				value := fmt.Appendf(nil, "%s-#%d", id, n)
 				r.Put(via, key, value, ctxs[key], func(client.PutResult) { next(n + 1) })
@@ -67,16 +81,18 @@ func (w workload) run(c *Cluster, seed int64) *History {
 		}
 		next(0)
 	}
-	c.Net.RunUntilIdle()
 	return h
 }
 
 var defaultWorkload = workload{clients: 4, ops: 30, keys: []string{"a", "b", "c"}}
 
-// checkStrict runs the Sprint 1 checkers and reports every violation.
+// checkStrict runs the history checkers for a strict-quorum run (properties
+// 1, 2a and 4) and reports every violation.
 func checkStrict(t *testing.T, h *History, c *Cluster) {
 	t.Helper()
-	vs := append(CheckReadYourWrites(h), CheckWriteSafety(h, c)...)
+	vs := CheckReadYourWrites(h)
+	vs = append(vs, CheckWriteSafety(h, c)...)
+	vs = append(vs, CheckNoLostWrites(h)...)
 	for _, v := range vs {
 		t.Errorf("property %s on key %q: %s", v.Property, v.Key, v.Detail)
 	}
@@ -140,4 +156,23 @@ func TestPropertyOneCatchesNonStrictQuorum(t *testing.T) {
 		}
 	}
 	t.Fatalf("no stale read found in %d seeds with R=W=1; the checker may be blind", seeds)
+}
+
+// Weak mode: with R+W <= N property 1 is not promised, but properties 2a
+// and 4 still are, even under message loss and heavy reordering.
+func TestPropertiesNonStrictQuorum(t *testing.T) {
+	cfg := cfg5()
+	cfg.R, cfg.W = 1, 1
+	forEachSeed(t, func(t *testing.T, seed int64) {
+		c := NewCluster(cfg, seed)
+		c.Net.SetFaults(simnet.Faults{
+			DropRate: 0.1, DupRate: 0.1,
+			MinDelay: time.Millisecond, MaxDelay: 30 * time.Millisecond,
+		})
+		h := defaultWorkload.run(c, seed)
+		vs := append(CheckWriteSafety(h, c), CheckNoLostWrites(h)...)
+		for _, v := range vs {
+			t.Errorf("property %s on key %q: %s", v.Property, v.Key, v.Detail)
+		}
+	})
 }

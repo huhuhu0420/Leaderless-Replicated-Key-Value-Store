@@ -14,6 +14,11 @@ type pendingPut struct {
 	dot    core.Dot
 	acked  map[core.NodeID]bool // a set, so a duplicated StoreResp counts once
 	done   bool                 // client already answered
+
+	// Sloppy quorum only.
+	obj      core.Object   // what the replicas were sent, resent to stand-ins
+	replicas []core.NodeID // the key's first N nodes
+	fallback []core.NodeID // unused nodes after the first N, in ring order
 }
 
 // pendingGet is a read this node is coordinating.
@@ -37,6 +42,9 @@ func (n *Node) forward(to core.NodeID, msg any) {
 func (n *Node) checkPendingPut(pending *pendingPut) {
 	if pending.done == false && len(pending.acked) >= n.cfg.W {
 		pending.done = true
+		if n.hit(core.FPCoordBeforeReply) {
+			return
+		}
 		n.deps.Transport.Send(core.Envelope{
 			From: n.id,
 			To:   pending.client.ReplyTo,
@@ -76,7 +84,7 @@ func (n *Node) checkPendingGet(pending *pendingGet) {
 //  2. obj, dot := dvv.Put(local object, n.id, msg.Ctx, msg.Value)
 //  3. Persist obj locally. Failpoint FPCoordAfterLocalPersist.
 //     The local write counts as the first ack.
-//  4. Send StoreReq{obj} to the other N-1 replicas; arm the timeout.
+//  4. Send StoreReq{obj} to the other N-1 replicas; schedule the timeout.
 //
 // Step 3 must come before step 4: if a remote replica stored a Dot that this
 // node then lost in a crash, the node would assign the same Dot again.
@@ -99,14 +107,9 @@ func (n *Node) handleClientPut(msg core.ClientPut) {
 	newObj, dot := dvv.Put(obj, n.id, msg.Ctx, msg.Value)
 	// 3 Write in storage
 	if err := n.deps.Storage.Put(msg.Key, newObj); err != nil {
-		n.deps.Transport.Send(core.Envelope{
-			From: n.id,
-			To:   msg.ReplyTo,
-			Msg: core.ClientPutResp{
-				ID:  msg.ID,
-				Err: "Store failed",
-			},
-		})
+		return
+	}
+	if n.hit(core.FPCoordAfterLocalPersist) {
 		return
 	}
 	pending := pendingPut{
@@ -116,11 +119,22 @@ func (n *Node) handleClientPut(msg core.ClientPut) {
 		done:   false,
 	}
 	// 4 Sends to replicas
-	pending.acked[n.id] = true // self ack
+	pending.acked[n.id] = true       // self ack
+	if n.hit(core.FPCoordAfterAck) { // hit 1 is the coordinator's own write
+		return
+	}
 	reqID := n.nextID()
 	n.deps.Transport.After(n.id, n.cfg.Timeout, func() {
 		n.onPutTimeout(reqID) // set timeout
 	})
+	if n.cfg.Sloppy {
+		pending.obj = newObj
+		pending.replicas = nodes
+		pending.fallback = n.deps.Ring.PreferenceList(msg.Key, len(n.cfg.Nodes))[len(nodes):]
+		n.deps.Transport.After(n.id, n.cfg.Timeout/2, func() {
+			n.onHintTimeout(reqID)
+		})
+	}
 	n.puts[reqID] = &pending
 	for i := range len(nodes) {
 		if nodes[i] == n.id {
@@ -143,11 +157,17 @@ func (n *Node) handleClientPut(msg core.ClientPut) {
 // ok to the client (failpoint FPCoordBeforeReply). Late and duplicate acks
 // are ignored.
 func (n *Node) onStoreResp(from core.NodeID, msg core.StoreResp) {
+	if n.onHandoffAck(msg.ID) {
+		return // the ack was for a hint this node handed off, not a client write
+	}
 	pending, ok := n.puts[msg.ID]
-	if !ok {
-		return
+	if !ok || pending.acked[from] {
+		return // unknown request, or a duplicate ack that must not count twice
 	}
 	pending.acked[from] = true
+	if n.hit(core.FPCoordAfterAck) {
+		return
+	}
 	n.checkPendingPut(pending)
 }
 
@@ -169,9 +189,35 @@ func (n *Node) onPutTimeout(id core.ReqID) {
 	})
 }
 
+// onHintTimeout runs halfway to the put timeout when Config.Sloppy is set.
+// Every replica that has not acked by then is presumed down, and the write
+// goes to the next unused fallback node instead.
+func (n *Node) onHintTimeout(id core.ReqID) {
+	pending, ok := n.puts[id]
+	if !ok || pending.done {
+		return
+	}
+	for _, replica := range pending.replicas {
+		if pending.acked[replica] {
+			continue
+		}
+		if len(pending.fallback) == 0 {
+			return // every other node is already in use
+		}
+		standIn := pending.fallback[0]
+		pending.fallback = pending.fallback[1:]
+		n.forward(standIn, core.StoreReq{
+			ID:   id,
+			Key:  pending.client.Key,
+			Obj:  pending.obj,
+			Hint: replica, // standIn keeps the write for replica
+		})
+	}
+}
+
 // handleClientGet coordinates a read: forward if not a replica of the key,
 // otherwise send FetchReq to the other N-1 replicas, count the local object
-// as the first reply, and arm the timeout.
+// as the first reply, and schedule the timeout.
 func (n *Node) handleClientGet(msg core.ClientGet) {
 	nodes := n.deps.Ring.PreferenceList(msg.Key, n.cfg.N)
 	// 1 Check ownership
@@ -231,20 +277,58 @@ func (n *Node) onFetchResp(from core.NodeID, msg core.FetchResp) {
 	}
 	pending.replies[from] = msg.Obj
 	n.checkPendingGet(pending)
+	if len(pending.replies) == n.cfg.N {
+		n.readRepair(pending)
+		delete(n.gets, msg.ID)
+	}
 }
 
 func (n *Node) onGetTimeout(id core.ReqID) {
 	pending, ok := n.gets[id]
-	if !ok || pending.done == true {
+	if !ok {
 		return
 	}
+	if !pending.done {
+		n.deps.Transport.Send(core.Envelope{
+			From: n.id,
+			To:   pending.client.ReplyTo,
+			Msg: core.ClientGetResp{
+				ID:  pending.client.ID,
+				Err: "Timeout",
+			},
+		})
+	}
 	pending.done = true
-	n.deps.Transport.Send(core.Envelope{
-		From: n.id,
-		To:   pending.client.ReplyTo,
-		Msg: core.ClientGetResp{
-			ID:  pending.client.ID,
-			Err: "Timeout",
-		},
-	})
+	n.readRepair(pending)
+	delete(n.gets, id)
+}
+
+func (n *Node) readRepair(pending *pendingGet) {
+	ids := slices.Sorted(maps.Keys(pending.replies))
+	merged := core.Object{}
+	for _, id := range ids {
+		merged = dvv.Sync(merged, pending.replies[id])
+	}
+
+	key := pending.client.Key
+	reqID := n.nextID()
+	for _, id := range ids {
+		if dvv.Equal(pending.replies[id], merged) {
+			continue // no need to repair if the node has full data
+		}
+		if id == n.id { // repair itself
+			local, _ := n.deps.Storage.Get(key)
+			n.deps.Storage.Put(key, dvv.Sync(local, merged))
+			continue
+		}
+		n.deps.Transport.Send(core.Envelope{
+			From: n.id,
+			To:   id,
+			Msg: core.StoreReq{
+				ID:  reqID,
+				Key: key,
+				Obj: merged,
+			},
+		})
+	}
 }

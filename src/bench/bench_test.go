@@ -3,6 +3,7 @@ package bench
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,5 +81,84 @@ func TestPercentile(t *testing.T) {
 		if got := percentile(tc.in, tc.q); got != tc.want {
 			t.Errorf("percentile(%v, %v) = %v, want %v", tc.in, tc.q, got, tc.want)
 		}
+	}
+}
+
+// With R + W > N and no loss, every Get sees every Put that ended before it.
+func TestStaleReadRateZeroForStrictQuorum(t *testing.T) {
+	p := params()
+	p.Faults.MaxDelay = 30 * time.Millisecond
+	if r := Run(p); r.StaleReadRate != 0 {
+		t.Errorf("StaleReadRate = %v, want 0 for R=W=2, N=3", r.StaleReadRate)
+	}
+}
+
+// With R = W = 1, a Get may reach a replica the Put has not reached yet.
+// A wide delay range and few keys make that happen often.
+func TestStaleReadRatePositiveForWeakQuorum(t *testing.T) {
+	p := params()
+	p.Cfg.R, p.Cfg.W = 1, 1
+	p.Keys = 2
+	p.Faults.MaxDelay = 30 * time.Millisecond
+	if r := Run(p); r.StaleReadRate <= 0 || r.StaleReadRate > 1 {
+		t.Errorf("StaleReadRate = %v, want in (0, 1] for R=W=1", r.StaleReadRate)
+	}
+}
+
+func TestSweepOneResultPerConfig(t *testing.T) {
+	a, b := params(), params()
+	b.Cfg.R, b.Cfg.W = 1, 1
+	rs := Sweep([]Params{a, b})
+	if len(rs) != 2 {
+		t.Fatalf("got %d results, want 2", len(rs))
+	}
+	if !reflect.DeepEqual(rs[0].Params, a) || !reflect.DeepEqual(rs[1].Params, b) {
+		t.Errorf("results are not in config order")
+	}
+	// The table has a header, a separator, and one row per result.
+	if lines := strings.Count(Table(rs), "\n"); lines != 4 {
+		t.Errorf("table has %d lines, want 4", lines)
+	}
+}
+
+// Every config in the default sweep is valid.
+// Running the whole sweep is too slow for a test.
+func TestDefaultSweepConfigsValid(t *testing.T) {
+	n := 0
+	for _, g := range DefaultSweep(10, 1) {
+		for _, p := range g.Params {
+			if err := p.Cfg.Validate(); err != nil {
+				t.Errorf("%s: %v", g.Name, err)
+			}
+			n++
+		}
+	}
+	if n != 26 {
+		t.Errorf("default sweep has %d configs, want 26", n)
+	}
+}
+
+// With 2 of 5 nodes down and W = 2, some keys have only 1 live replica.
+// Strict quorum must fail some writes; sloppy quorum hands them to stand-ins.
+// Sloppy runs also check that Run ends: hints for a dead node are resent forever.
+func TestDownNodesStrictVsSloppy(t *testing.T) {
+	p := params()
+	p.Down = 2
+	strict := Run(p)
+	p.Cfg.Sloppy = true
+	sloppy := Run(p)
+	if strict.PutSuccess >= 1 {
+		t.Errorf("strict PutSuccess = %v, want < 1 with 2 nodes down", strict.PutSuccess)
+	}
+	if sloppy.PutSuccess <= strict.PutSuccess {
+		t.Errorf("sloppy PutSuccess = %v, want above strict %v", sloppy.PutSuccess, strict.PutSuccess)
+	}
+}
+
+// Down = 0 must change nothing: every op succeeds.
+func TestPutGetSuccessNoFaults(t *testing.T) {
+	r := Run(params())
+	if r.PutSuccess != 1 || r.GetSuccess != 1 {
+		t.Errorf("PutSuccess = %v, GetSuccess = %v, want 1 and 1", r.PutSuccess, r.GetSuccess)
 	}
 }

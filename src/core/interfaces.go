@@ -40,6 +40,15 @@ type Storage interface {
 	// Put stores a copy of obj and must not return nil until it is durable.
 	// A replica acks, and a coordinator fans out, only after Put returns.
 	Put(key string, obj Object) error
+
+	// Keys returns every stored key that starts with prefix. Hinted handoff
+	// uses it after a restart to find the hints it still has to deliver.
+	Keys(prefix string) []string
+
+	// Delete removes key and must not return nil until the removal is
+	// durable. Deleting a key that is not stored is a no-op. Only hinted
+	// handoff deletes; client data is never deleted.
+	Delete(key string) error
 }
 
 // Failpoints lets a test crash a node at an exact step. Node and storage
