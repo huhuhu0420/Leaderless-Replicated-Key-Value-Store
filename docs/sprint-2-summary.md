@@ -36,11 +36,21 @@ Notes & status
 - *Did you make any changes to your specification from your proposal? If so, why?*
 - *How do you plan on implementing the remaining parts of your core component?*
 
-**Storage.** 
+**Failpoint.** Node and storage code call named failpoints, such as `coord.after_local_persist` and `storage.mid_record`. A test can crash a node exactly at one of them, for example after the coordinator persisted the write locally but before any replica stored it. When a failpoint fires, the caller returns immediately without sending or persisting anything else.
 
-**Read repair.** 
+**Storage.** 
+* Format: Each node stores data in an append-only log. A record is [length][crc32][payload]. The logs is for recovery only, the node also stores data in memory for read.
+* Durability: Only after the data is synced in the disk the node can ack or fan out the message. 
+* Recovery: The node replays the logs from the start, truncating it at the first incompleted record. Our failure model has no disk corruption, so a bad record can only be the last one, torn by a crash during the write.
+* Test run on `Memfile`, which keeps synced and unsynced data apart. A crash keeps a random prefix of the unsynced bytes, which simulates crash in the middle of a write.
+* Set a tombstone tag when deleting a record. Only hinted data should be deleted.
+
+**Read repair.** Coordinator answers to client after receiving R replies. It keeps collecting replies until all N replies arrives or timeout, then it merges all the results and sends to all replicas which holds the behind result. Because Sync is idemponent, so the reorder or duplicated messages are harmless.
 
 **Sloppy quorum and hinted handoff.** 
+* Using config to enable sloppy quorum. If enabled and coordinator haven't received N replies for timeout/2, the coordinator sends the write request to the next node on the ring for each unacked message. 
+* Hinted data is stored in a additional storage seperated from clients data, so hint keys can never collides with client's key. The node resend the hint to its replica periodically. The hint data can only be deleted if it receives ack and the hint is the same since it was sent, thus a newer hinted write merged in meanwhile is not lost.
+* Only writes are sloppy, Get still asks the key's N replicas.
 
 **Remaining.** If a node is not a replica of the key, it forwards the request to the first replica of the key, even when that node is down, so the request is lost (breaks property 2b). The fix: forward, wait for a short ack, and try the next replica if none comes.
 
@@ -116,6 +126,7 @@ Not started.
 | **Goal** | **Owner** |
 |---|---|
 | Fix forwarding to a crashed node (#23) and re-enable its test | Cheng-Hsuan Kuo |
+| Merkle Tree (stretch goal) | Cheng-Hsuan Kuo |
 | Run the harness on log storage and test crashes inside a log append | Bryan Lin |
 | Benchmarks: convergence time after heal / restart, read-repair overhead | Bryan Lin |
 | Measure the cost of persisting | Bryan Lin |
