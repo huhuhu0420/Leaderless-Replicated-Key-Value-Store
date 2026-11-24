@@ -29,7 +29,8 @@ type Cluster struct {
 	ring     *ring.Ring                 // shared by all nodes; membership is static
 	nodes    map[core.NodeID]*node.Node // nil entry while crashed
 	storages map[core.NodeID]core.Storage
-	epochs   map[core.NodeID]uint64 // epoch of the current (or last) incarnation
+	hints    map[core.NodeID]core.Storage // sloppy quorum hints; kept on crash like storages
+	epochs   map[core.NodeID]uint64       // epoch of the current (or last) incarnation
 	fps      *failpoints
 }
 
@@ -45,6 +46,7 @@ func NewCluster(cfg core.Config, seed int64) *Cluster {
 		ring:     ring.New(cfg.Nodes, vnodes),
 		nodes:    make(map[core.NodeID]*node.Node),
 		storages: make(map[core.NodeID]core.Storage),
+		hints:    make(map[core.NodeID]core.Storage),
 		epochs:   make(map[core.NodeID]uint64),
 	}
 	c.fps = &failpoints{
@@ -54,6 +56,7 @@ func NewCluster(cfg core.Config, seed int64) *Cluster {
 	}
 	for _, id := range cfg.Nodes { // a slice, so the start order is fixed
 		c.storages[id] = storage.NewMem()
+		c.hints[id] = storage.NewMem()
 		c.start(id)
 	}
 	return c
@@ -67,6 +70,7 @@ func (c *Cluster) start(id core.NodeID) {
 		Ring:       c.ring,
 		Transport:  c.Net,
 		Storage:    c.storages[id],
+		Hints:      c.hints[id],
 		Failpoints: c.fps,
 	})
 	n.Start()
@@ -100,6 +104,17 @@ func (c *Cluster) Restart(id core.NodeID) {
 func (c *Cluster) CrashAt(id core.NodeID, failpoint string, nth int) {
 	k := fpKey{id, failpoint}
 	c.fps.crashOn[k] = c.fps.hits[k] + nth
+}
+
+// live returns the running nodes, in config order.
+func (c *Cluster) live() []core.NodeID {
+	var out []core.NodeID
+	for _, id := range c.Cfg.Nodes {
+		if c.nodes[id] != nil {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // NewClient returns a client endpoint attached to the cluster's network.
