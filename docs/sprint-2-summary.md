@@ -4,15 +4,11 @@
 |---|---|
 | **Partner 1** | Cheng-Hsuan Kuo, chenghsk |
 | **Partner 2** | Bryan Lin, bryanlin |
-| **Commit summarized** | TODO |
+| **Commit summarized** | d1e0adada8412bea61cbd7ab36cad8597accdf56 |
 
 ## 1. Sprint goals and status
 
-*Summarize your goals and their status for the sprint that just ended.*
-
-*For any goal not done, say briefly why and what you will do about it.*
-
-| **Goal** | **Owner** |
+| **Goal** | **Status** |
 |---|---|
 | Crash-recovery with local durable storage | Done |
 | Read repair | Done |
@@ -21,20 +17,14 @@
 | Failure injection test (Coordinate crash, replica crash, partition-and-heal, lost response) | Done |
 | Benchmark for latency and throughput across different N,R,W | Done |
 | Checkers for properties 3a and 4 | Done |
-| Demo Started | Not started |  
+| Demo Started | In progress |  
 
 Notes & status
 - The failure tests found a liveness bug, which should be fixed before the final.
 - The test harness should switch to the local durable storage just implemented.
-- The demo was left for the final.
+- The rest of the demo was left for the final.
 
 ## 2. Core component (Goal 1)
-
-*In 1-2 paragraphs, explain the current status of your core component. Some things you should highlight are the following:*
-
-- *What design decisions did you make, and why?*
-- *Did you make any changes to your specification from your proposal? If so, why?*
-- *How do you plan on implementing the remaining parts of your core component?*
 
 **Failpoint.** Node and storage code call named failpoints, such as `coord.after_local_persist` and `storage.mid_record`. A test can crash a node exactly at one of them, for example after the coordinator persisted the write locally but before any replica stored it. When a failpoint fires, the caller returns immediately without sending or persisting anything else.
 
@@ -55,8 +45,6 @@ Notes & status
 **Remaining.** If a node is not a replica of the key, it forwards the request to the first replica of the key, even when that node is down, so the request is lost (breaks property 2b). The fix: forward, wait for a short ack, and try the next replica if none comes.
 
 ## 3. Correctness testing (Goal 2)
-
-*In 1-2 paragraphs, explain the progress of your correctness testing. How have you begun to implement correctness tests, and how have you verified that your tests capture relevant aspects of your specification?*
 
 Add two property checkers in this sprint:
 1. CheckConverged(3a): After recovery and one read per key, all N replicas should hold the same object. 
@@ -83,8 +71,6 @@ To check that the tests can fail, we broke the node code on purpose: no read rep
 
 ## 4. Performance evaluation (Goal 2)
 
-*Which metrics do you measure, and which parameters do you vary (for example load, cluster size, or fault rate)? What is the status of your benchmark code? For Sprint 2, include preliminary results as a small table or graph. Also tell us how to run the benchmarks.*
-
 We measure put and get latency (p50, p99), throughput, success rate, stale-read rate and messages sent, and vary R, W, clients, keys, drop rate, delay, crashed nodes and sloppy quorum, one parameter per table.
 
 5 nodes, N=3, 8 closed-loop clients, 1000 ops each, delay 1–30 ms, seed 1.
@@ -108,9 +94,7 @@ To run: `cd src && go run ./cmd/bench -sweep` (all tables) or `go run ./cmd/benc
 
 ## 5. Demonstration application (Goal 3)
 
-*What is its status? Which features of your component will it show, and how will it show fault tolerance during your presentation? It is fine if this has not started at Sprint 1.*
-
-Not started.
+We plan to demo a shopping cart with a terminal view, which shows the storage and status of each nodes. We will run the same steps under weak mode and under a strict quorum, to show the trade-off between availability and consistency.
 
 ## 6. Who did what
 
@@ -120,8 +104,6 @@ Not started.
 | 2 | checkers for properties 3a and 4, failure-injection tests, benchmark sweep|
 
 ## 7. Goals for the final
-
-*List concrete goals that we can check in your next submission, with an owner for each. For the Sprint 2 summary, cover what you will finish before your presentation and final artifacts, and what you will cut if time runs short.*
 
 | **Goal** | **Owner** |
 |---|---|
@@ -137,6 +119,5 @@ If time runs short we cut Merkle-tree anti-entropy (property 3b) and measuring t
 
 ## 8. Risks and questions for course staff
 
-*What could stop you from meeting your goals? Is there anything you would like our feedback on?*
-
-- The demo has not started; the fix for #23 changes the forwarding path, so all tests must pass again after it.
+Risks
+- the fix for #23 changes the forwarding path, so all tests must pass again after it.
