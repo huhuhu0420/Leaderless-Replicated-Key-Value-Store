@@ -144,7 +144,7 @@ func cloneMsg(m any) any {
 	case core.FetchResp:
 		m.Obj = m.Obj.Clone()
 		return m
-	case core.ClientPutResp, core.ClientGet, core.StoreResp, core.FetchReq:
+	case core.ClientPutResp, core.ClientGet, core.StoreResp, core.FetchReq, core.ForwardAck:
 		// No slices or maps inside: the value copy is already deep.
 		return m
 	default:

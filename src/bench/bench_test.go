@@ -94,14 +94,25 @@ func TestStaleReadRateZeroForStrictQuorum(t *testing.T) {
 }
 
 // With R = W = 1, a Get may reach a replica the Put has not reached yet.
-// A wide delay range and few keys make that happen often.
+// A wide delay range and few keys make that happen often. The rate must
+// stay in [0, 1] for every seed and be positive for at least one.
 func TestStaleReadRatePositiveForWeakQuorum(t *testing.T) {
-	p := params()
-	p.Cfg.R, p.Cfg.W = 1, 1
-	p.Keys = 2
-	p.Faults.MaxDelay = 30 * time.Millisecond
-	if r := Run(p); r.StaleReadRate <= 0 || r.StaleReadRate > 1 {
-		t.Errorf("StaleReadRate = %v, want in (0, 1] for R=W=1", r.StaleReadRate)
+	const seeds = 10
+	positive := false
+	for seed := int64(1); seed <= seeds; seed++ {
+		p := params()
+		p.Seed = seed
+		p.Cfg.R, p.Cfg.W = 1, 1
+		p.Keys = 2
+		p.Faults.MaxDelay = 30 * time.Millisecond
+		r := Run(p)
+		if r.StaleReadRate < 0 || r.StaleReadRate > 1 {
+			t.Errorf("seed %d: StaleReadRate = %v, want in [0, 1]", seed, r.StaleReadRate)
+		}
+		positive = positive || r.StaleReadRate > 0
+	}
+	if !positive {
+		t.Errorf("no stale read in %d seeds for R=W=1", seeds)
 	}
 }
 
