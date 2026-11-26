@@ -80,7 +80,8 @@ func (n *Node) checkPendingGet(pending *pendingGet) {
 // handleClientPut coordinates a write.
 //
 //  1. If this node is not among the first N of the key's preference list,
-//     forward the ClientPut to one that is and stop.
+//     forward the ClientPut to one that is, failing over to the next if no
+//     ForwardAck comes back, and stop. Otherwise ack the forwarder, if any.
 //  2. obj, dot := dvv.Put(local object, n.id, msg.Ctx, msg.Value)
 //  3. Persist obj locally. Failpoint FPCoordAfterLocalPersist.
 //     The local write counts as the first ack.
@@ -88,13 +89,14 @@ func (n *Node) checkPendingGet(pending *pendingGet) {
 //
 // Step 3 must come before step 4: if a remote replica stored a Dot that this
 // node then lost in a crash, the node would assign the same Dot again.
-func (n *Node) handleClientPut(msg core.ClientPut) {
+func (n *Node) handleClientPut(from core.NodeID, msg core.ClientPut) {
 	nodes := n.deps.Ring.PreferenceList(msg.Key, n.cfg.N)
 	// 1 Check ownership
 	if !slices.Contains(nodes, n.id) {
-		n.forward(nodes[0], msg)
+		n.forwardWithFailover(msg.ID, msg, nodes)
 		return
 	}
+	n.ackForward(from, msg.ID)
 	if n.seen[msg.ID] { // deduplicate msg
 		return
 	}
@@ -215,16 +217,18 @@ func (n *Node) onHintTimeout(id core.ReqID) {
 	}
 }
 
-// handleClientGet coordinates a read: forward if not a replica of the key,
-// otherwise send FetchReq to the other N-1 replicas, count the local object
-// as the first reply, and schedule the timeout.
-func (n *Node) handleClientGet(msg core.ClientGet) {
+// handleClientGet coordinates a read: forward with failover if not a replica
+// of the key, otherwise ack the forwarder (if any), send FetchReq to the
+// other N-1 replicas, count the local object as the first reply, and
+// schedule the timeout.
+func (n *Node) handleClientGet(from core.NodeID, msg core.ClientGet) {
 	nodes := n.deps.Ring.PreferenceList(msg.Key, n.cfg.N)
 	// 1 Check ownership
 	if !slices.Contains(nodes, n.id) {
-		n.forward(nodes[0], msg)
+		n.forwardWithFailover(msg.ID, msg, nodes)
 		return
 	}
+	n.ackForward(from, msg.ID)
 	if n.seen[msg.ID] { // deduplicate msg
 		return
 	}

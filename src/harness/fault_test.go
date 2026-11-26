@@ -89,7 +89,6 @@ func TestFaultReplicaCrash(t *testing.T) {
 // Liveness (2b). One node is down for the whole run. Every key still has
 // 2 live replicas, and W = R = 2. So every operation must succeed.
 func TestFaultLivenessOneNodeDown(t *testing.T) {
-	t.Skip("fails until issue #23 is fixed: a request forwarded to a crashed nodes[0] is lost")
 	forEachSeed(t, func(t *testing.T, seed int64) {
 		c := newFaultCluster(cfg5(), seed)
 		c.Crash(c.Cfg.Nodes[seed%5])

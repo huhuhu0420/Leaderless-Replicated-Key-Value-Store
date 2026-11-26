@@ -34,6 +34,8 @@ type Node struct {
 	gets map[core.ReqID]*pendingGet
 	seen map[core.ReqID]bool
 
+	forwards map[core.ReqID]*pendingForward // client requests awaiting a ForwardAck
+
 	handoffs         map[core.ReqID]handoff // hints sent in the current round
 	handoffScheduled bool                   // handoff timer pending
 }
@@ -54,6 +56,7 @@ func New(id core.NodeID, cfg core.Config, epoch uint64, deps Deps) *Node {
 		gets:  make(map[core.ReqID]*pendingGet),
 		seen:  make(map[core.ReqID]bool),
 
+		forwards: make(map[core.ReqID]*pendingForward),
 		handoffs: make(map[core.ReqID]handoff),
 	}
 }
@@ -70,12 +73,15 @@ func (n *Node) Start() {
 //	ClientPut, ClientGet  -> coordinator.go (requests)
 //	StoreResp, FetchResp  -> coordinator.go (replies from replicas)
 //	StoreReq, FetchReq    -> replica.go
+//	ForwardAck            -> forward.go
 func (n *Node) Handle(env core.Envelope) {
 	switch v := env.Msg.(type) {
 	case core.ClientPut:
-		n.handleClientPut(v)
+		n.handleClientPut(env.From, v)
 	case core.ClientGet:
-		n.handleClientGet(v)
+		n.handleClientGet(env.From, v)
+	case core.ForwardAck:
+		n.onForwardAck(v)
 	case core.StoreReq:
 		n.handleStore(env.From, v)
 	case core.FetchReq:
