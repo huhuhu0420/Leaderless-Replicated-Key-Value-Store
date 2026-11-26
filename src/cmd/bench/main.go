@@ -1,6 +1,7 @@
 // Command bench runs the benchmark and prints one line per configuration.
 //
 //	go run ./cmd/bench -n 3 -r 2 -w 2 -clients 8
+//	go run ./cmd/bench -r 1 -w 1 -no-read-repair
 //
 // With -sweep it runs a fixed list of configs and prints markdown tables.
 //
@@ -28,6 +29,7 @@ func main() {
 	minDelay := flag.Duration("min-delay", time.Millisecond, "minimum one-way message delay")
 	maxDelay := flag.Duration("max-delay", 10*time.Millisecond, "maximum one-way message delay")
 	drop := flag.Float64("drop", 0, "probability a message is lost")
+	noRepair := flag.Bool("no-read-repair", false, "turn read repair off")
 	sweep := flag.Bool("sweep", false, "run the fixed sweep; only -ops and -seed apply")
 	flag.Parse()
 
@@ -36,7 +38,7 @@ func main() {
 		return
 	}
 
-	cfg := core.Config{N: *n, R: *r, W: *w, Timeout: 500 * time.Millisecond}
+	cfg := core.Config{N: *n, R: *r, W: *w, Timeout: 500 * time.Millisecond, NoReadRepair: *noRepair}
 	for i := 0; i < *nodes; i++ {
 		cfg.Nodes = append(cfg.Nodes, core.NodeID(fmt.Sprintf("n%d", i)))
 	}

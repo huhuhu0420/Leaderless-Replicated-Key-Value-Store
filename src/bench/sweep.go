@@ -23,8 +23,8 @@ type Group struct {
 }
 
 // DefaultSweep returns the Sprint 2 sweep: 5 nodes, N = 3, 8 clients.
-// Each group varies one thing: quorum sizes, clients, message loss,
-// key count, message delay, or crashed nodes.
+// Each group varies one thing: quorum sizes, message loss, key count,
+// message delay, crashed nodes, or read repair.
 func DefaultSweep(ops int, seed int64) []Group {
 	// base is the default config; each group changes one part of it.
 	base := func(r, w int) Params {
@@ -42,13 +42,6 @@ func DefaultSweep(ops int, seed int64) []Group {
 	quorum := Group{Name: "Quorum sizes"}
 	for _, rw := range [][2]int{{1, 1}, {1, 2}, {2, 1}, {2, 2}, {1, 3}, {3, 1}, {3, 3}} {
 		quorum.Params = append(quorum.Params, base(rw[0], rw[1]))
-	}
-
-	clients := Group{Name: "Number of clients"}
-	for _, n := range []int{1, 4, 8, 16} {
-		p := base(2, 2)
-		p.Clients = n
-		clients.Params = append(clients.Params, p)
 	}
 
 	loss := Group{Name: "10% message loss"}
@@ -88,7 +81,26 @@ func DefaultSweep(ops int, seed int64) []Group {
 		}
 	}
 
-	return []Group{quorum, clients, loss, keys, delay, down}
+	// Read repair on and off, to see its cost and its benefit.
+	// Repair messages come from two places:
+	//   - a fault: a write was lost, so a replica is really behind.
+	//   - timing: a Get reads a replica that a Put has not reached yet.
+	// With R = W = 1, each op ends sooner, so there are more Puts per
+	// second, and a Get more often comes while a Put is on its way.
+	repair := Group{Name: "Read repair"}
+	for _, f := range []struct {
+		r, w int
+		drop float64
+	}{{2, 2, 0}, {1, 1, 0}, {2, 2, 0.1}} {
+		for _, off := range []bool{false, true} {
+			p := base(f.r, f.w)
+			p.Faults.DropRate = f.drop
+			p.Cfg.NoReadRepair = off
+			repair.Params = append(repair.Params, p)
+		}
+	}
+
+	return []Group{quorum, loss, keys, delay, down, repair}
 }
 
 // Sweep runs every config and returns one Result per config, in order.
@@ -104,20 +116,23 @@ func Sweep(ps []Params) []Result {
 // N is left out: the sweep header gives it.
 func Table(rs []Result) string {
 	var b strings.Builder
-	b.WriteString("| R | W | sloppy | down | clients | keys | max delay | drop | put p50 / p99 | get p50 / p99 | ops/s | put ok | get ok | stale reads | msgs |\n")
-	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+	b.WriteString("| R | W | sloppy | repair | down | clients | keys | max delay | drop | put p50 / p99 | get p50 / p99 | ops/s | put ok | get ok | stale reads | msgs |\n")
+	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, r := range rs {
 		p := r.Params
-		sloppy := "no"
-		if p.Cfg.Sloppy {
-			sloppy = "yes"
-		}
-		fmt.Fprintf(&b, "| %d | %d | %s | %d | %d | %d | %v | %.0f%% | %s | %s | %.0f | %.1f%% | %.1f%% | %.1f%% | %d |\n",
-			p.Cfg.R, p.Cfg.W, sloppy, p.Down, p.Clients, p.Keys, p.Faults.MaxDelay, 100*p.Faults.DropRate,
+		fmt.Fprintf(&b, "| %d | %d | %s | %s | %d | %d | %d | %v | %.0f%% | %s | %s | %.0f | %.1f%% | %.1f%% | %.1f%% | %d |\n",
+			p.Cfg.R, p.Cfg.W, yesNo(p.Cfg.Sloppy), yesNo(!p.Cfg.NoReadRepair), p.Down, p.Clients, p.Keys, p.Faults.MaxDelay, 100*p.Faults.DropRate,
 			pair(r.PutP50, r.PutP99), pair(r.GetP50, r.GetP99),
 			r.Throughput, 100*r.PutSuccess, 100*r.GetSuccess, 100*r.StaleReadRate, r.Messages)
 	}
 	return b.String()
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
 }
 
 // pair prints two latencies in milliseconds, e.g. "21.9 / 36.4 ms".

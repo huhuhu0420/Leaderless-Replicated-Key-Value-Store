@@ -324,6 +324,9 @@ func (n *Node) onGetTimeout(id core.ReqID) {
 }
 
 func (n *Node) readRepair(pending *pendingGet) {
+	if n.cfg.NoReadRepair {
+		return
+	}
 	ids := slices.Sorted(maps.Keys(pending.replies))
 	merged := core.Object{}
 	for _, id := range ids {

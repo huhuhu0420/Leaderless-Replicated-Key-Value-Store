@@ -18,6 +18,10 @@ type Config struct {
 	N, R, W int           // replicas per key, read quorum, write quorum
 	Timeout time.Duration // coordinator gives up on an operation after this long
 	Sloppy  bool          // enable sloppy quorum
+
+	// NoReadRepair turns read repair off. Only benchmarks and tests set it,
+	// to measure what read repair costs and what it fixes.
+	NoReadRepair bool
 }
 
 // Strict reports whether R + W > N, i.e. whether property 1
