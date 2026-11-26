@@ -28,6 +28,17 @@ type pendingGet struct {
 	done    bool
 }
 
+// markSeen records that this node coordinated the client request id, so a
+// duplicate of it is ignored.
+// The entry expires after seenTTL so that seen does not grow forever. That
+// is safe as long as no message is delayed longer than seenTTL.
+func (n *Node) markSeen(id core.ReqID) {
+	n.seen[id] = true
+	n.deps.Transport.After(n.id, 2*n.cfg.Timeout, func() {
+		delete(n.seen, id)
+	})
+}
+
 func (n *Node) forward(to core.NodeID, msg any) {
 	n.deps.Transport.Send(
 		core.Envelope{
@@ -100,7 +111,6 @@ func (n *Node) handleClientPut(from core.NodeID, msg core.ClientPut) {
 	if n.seen[msg.ID] { // deduplicate msg
 		return
 	}
-	n.seen[msg.ID] = true
 	// 2 Get dot of this request
 	obj, ok := n.deps.Storage.Get(msg.Key)
 	if !ok {
@@ -109,8 +119,9 @@ func (n *Node) handleClientPut(from core.NodeID, msg core.ClientPut) {
 	newObj, dot := dvv.Put(obj, n.id, msg.Ctx, msg.Value)
 	// 3 Write in storage
 	if err := n.deps.Storage.Put(msg.Key, newObj); err != nil {
-		return
+		return // not marked seen: a duplicate of this request may try again
 	}
+	n.markSeen(msg.ID)
 	if n.hit(core.FPCoordAfterLocalPersist) {
 		return
 	}
@@ -173,11 +184,16 @@ func (n *Node) onStoreResp(from core.NodeID, msg core.StoreResp) {
 	n.checkPendingPut(pending)
 }
 
-// onPutTimeout replies with an error if W acks have not arrived. Nothing is
-// rolled back (property 2c).
+// onPutTimeout forgets the write and replies with an error if W acks have
+// not arrived. Nothing is rolled back (property 2c).
 func (n *Node) onPutTimeout(id core.ReqID) {
 	pending, ok := n.puts[id]
-	if !ok || pending.done == true {
+	if !ok {
+		return
+	}
+	// Nothing needs the entry after the timeout
+	delete(n.puts, id)
+	if pending.done {
 		return
 	}
 	pending.done = true
@@ -232,7 +248,7 @@ func (n *Node) handleClientGet(from core.NodeID, msg core.ClientGet) {
 	if n.seen[msg.ID] { // deduplicate msg
 		return
 	}
-	n.seen[msg.ID] = true
+	n.markSeen(msg.ID)
 	// 2 Get local result
 	pending := pendingGet{
 		client:  msg,
