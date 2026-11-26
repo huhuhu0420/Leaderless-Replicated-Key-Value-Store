@@ -353,3 +353,50 @@ func TestFaultSloppyHandoff(t *testing.T) {
 		report(t, CheckConverged(c, keys))
 	})
 }
+
+// 7. Crash inside a storage write (asked by the TA).
+// A replica crashes while it appends to its log: in the middle of a record,
+// or after the record but before fsync. On restart, the log drops a record
+// that was cut off. A replica acks only after its write is synced, so every
+// OK Put must still be on W replicas.
+//
+// W = N here, so every ack is needed. If a replica acked a write and then
+// lost it, property 2a would fail.
+func TestFaultStorageCrash(t *testing.T) {
+	cases := []struct {
+		name string
+		fp   string
+	}{
+		{"mid_record", core.FPStorageMidRecord},
+		{"before_fsync", core.FPStorageBeforeFsync},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			forEachSeed(t, func(t *testing.T, seed int64) {
+				cfg := cfg5()
+				cfg.R, cfg.W = 1, 3
+				c := newFaultCluster(cfg, seed)
+
+				// Step 1: crash a replica of "a" on one of its first writes.
+				victim := c.Replicas("a")[seed%3]
+				c.CrashAt(victim, tc.fp, 1+int(seed%5))
+				h := defaultWorkload.run(c, seed)
+
+				// Make sure the test is not empty: the crash happened.
+				if c.nodes[victim] != nil {
+					t.Fatalf("%s never crashed at %s", victim, tc.fp)
+				}
+
+				// Step 2: check 2a before recovery. The victim is still
+				// down, so Stored shows what survived on its disk. After
+				// recovery, read repair could hide a lost write.
+				report(t, CheckWriteSafety(h, c))
+
+				// Step 3: recover and check the rest.
+				recoverAndRead(c, h, defaultWorkload.keys)
+				checkStrict(t, h, c)
+				report(t, CheckConverged(c, defaultWorkload.keys))
+			})
+		})
+	}
+}

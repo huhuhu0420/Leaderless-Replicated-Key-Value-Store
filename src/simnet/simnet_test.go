@@ -93,7 +93,7 @@ func TestTimer_EventsRunInTimeOrder(t *testing.T) {
 	}
 }
 
-// Same virtual time: first scheduled runs first (decision D2).
+// Same virtual time: first scheduled runs first.
 func TestTimer_SameTimeRunsInScheduleOrder(t *testing.T) {
 	n := New(1)
 	n.Register("a", noop)
@@ -404,7 +404,7 @@ func TestFault_PartitionBlocksAcrossGroups(t *testing.T) {
 	}
 }
 
-// The partition check happens at delivery time, not at send time (D4).
+// The partition check happens at delivery time, not at send time.
 func TestFault_PartitionCheckedAtDelivery(t *testing.T) {
 	n := New(1)
 	n.SetFaults(Faults{MinDelay: 10 * ms, MaxDelay: 10 * ms})
@@ -452,7 +452,7 @@ func TestFault_UnregisterDiscardsTimers(t *testing.T) {
 }
 
 // A message in flight to b when b crashes is lost, even if b restarts
-// before the message would have arrived (D3).
+// before the message would have arrived.
 func TestFault_UnregisterLosesInFlightMessages(t *testing.T) {
 	n := New(1)
 	n.SetFaults(Faults{MinDelay: 10 * ms, MaxDelay: 10 * ms})
