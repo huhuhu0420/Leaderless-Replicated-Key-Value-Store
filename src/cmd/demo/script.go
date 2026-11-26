@@ -1,0 +1,73 @@
+package main
+
+// script is the presentation, one command per line (see helpText). $r0 $r1
+// $r2 are the replicas of alice's cart and $o0 $o1 the other two nodes.
+// Lines starting with "sloppy:" or "strict:" run only in that mode.
+var script = []string{
+	"device alice-laptop alice",
+	"device alice-phone alice",
+
+	"scene 1 Normal operation",
+	"say Five nodes, N = 3. Alice's cart lives on three of them (marked *).",
+	"sloppy: say Quorums: R = 1, W = 2, sloppy quorum with hinted handoff.",
+	"strict: say Quorums: R = 2, W = 2, strict quorum (no stand-ins).",
+	"add alice-laptop $r0 milk",
+	"run 100ms",
+	"show",
+
+	"scene 2 Network partition",
+	"say The network splits. Two replicas, and the laptop, are on one side;",
+	"say one replica, the other two nodes, and the phone are on the other.",
+	"partition $r0,$r1,alice-laptop | $r2,$o0,$o1,alice-phone",
+	"add alice-laptop $r0 eggs",
+	"add alice-phone $r2 bread",
+	"run 100ms",
+	"show",
+	"sloppy: say Both sides took the write. On the phone's side only one replica was",
+	"sloppy: say reachable, so two other nodes stored the cart as stand-ins (hints).",
+	"strict: say The phone's side has one replica, below R and W: the cart is unavailable.",
+
+	"scene 3 Heal: hinted handoff",
+	"heal",
+	"sloppy: say The partition heals. Stand-ins hand their hints back to the real replicas.",
+	"strict: say The partition heals. There are no hints: the lone replica stays stale for now.",
+	"run 500ms",
+	"show",
+	"sloppy: say The hints are gone, and the replicas now hold both versions as siblings.",
+
+	"scene 4 Conflict resolution",
+	"say The phone reads the cart: the store returns every version, the cart merges them.",
+	"read alice-phone $r0",
+	"write alice-phone $r0",
+	"run 100ms",
+	"show",
+	"sloppy: say Writing the merge back with the read's context replaces both versions.",
+	"strict: say There was only one version: the phone's bread was refused, never stored.",
+
+	"scene 5 Concurrent writes at one coordinator",
+	"say Both devices read, then both write, through the same node.",
+	"read alice-laptop $r0",
+	"read alice-phone $r0",
+	"write alice-laptop $r0 jacket",
+	"write alice-phone $r0 hat",
+	"run 100ms",
+	"show",
+	"say Neither write saw the other, so the coordinator keeps both: nothing is lost.",
+	"read alice-laptop $r0",
+	"write alice-laptop $r0",
+	"run 100ms",
+	"show",
+
+	"scene 6 Crash and recovery",
+	"crash $r1",
+	"say One replica crashes. W = 2 is still met by the other two.",
+	"add alice-laptop $r0 socks",
+	"run 100ms",
+	"show",
+	"restart $r1",
+	"say It restarts with what it had stored, missing the latest write.",
+	"say The next read through a replica asks all three and repairs the stale copy.",
+	"read alice-laptop $r0",
+	"run 300ms",
+	"show",
+}
