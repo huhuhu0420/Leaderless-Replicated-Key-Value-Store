@@ -86,6 +86,42 @@ func TestFaultReplicaCrash(t *testing.T) {
 	})
 }
 
+// 1'. Replica crash with read repair off.
+// Same fault as test 1. Properties 1, 2a and 4 do not need read repair, so
+// they must still hold. But the crashed node missed the writes to its keys
+// while it was down, and only read repair would copy them to it. So its
+// keys stay different from the other replicas after recovery.
+func TestFaultReplicaCrashNoReadRepair(t *testing.T) {
+	cfg := cfg5()
+	cfg.NoReadRepair = true
+	diverged := 0
+	forEachSeed(t, func(t *testing.T, seed int64) {
+		c := newFaultCluster(cfg, seed)
+
+		// Step 1: the same fault as test 1.
+		h := defaultWorkload.start(c, seed)
+		c.Net.RunFor(100 * time.Millisecond)
+		c.Crash(c.Cfg.Nodes[seed%5])
+		c.Net.RunUntilIdle()
+
+		// Step 2: recover and check everything except 3a.
+		recoverAndRead(c, h, defaultWorkload.keys)
+		checkStrict(t, h, c)
+
+		// Step 3: note if some key did not converge.
+		if len(CheckConverged(c, defaultWorkload.keys)) > 0 {
+			diverged++
+		}
+	})
+	// A seed may have no write to the crashed node's keys while it is down,
+	// so we only ask that some seed does not converge. If every seed
+	// converged, the switch(on readRepair) does nothing.
+	if diverged == 0 {
+		t.Fatalf("every seed converged with read repair off; want some key to stay behind")
+	}
+	t.Logf("%d of %d seeds did not converge", diverged, seeds)
+}
+
 // Liveness (2b). One node is down for the whole run. Every key still has
 // 2 live replicas, and W = R = 2. So every operation must succeed.
 func TestFaultLivenessOneNodeDown(t *testing.T) {
