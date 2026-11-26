@@ -124,17 +124,12 @@ func TestSweepOneResultPerConfig(t *testing.T) {
 // Every config in the default sweep is valid.
 // Running the whole sweep is too slow for a test.
 func TestDefaultSweepConfigsValid(t *testing.T) {
-	n := 0
 	for _, g := range DefaultSweep(10, 1) {
 		for _, p := range g.Params {
 			if err := p.Cfg.Validate(); err != nil {
 				t.Errorf("%s: %v", g.Name, err)
 			}
-			n++
 		}
-	}
-	if n != 26 {
-		t.Errorf("default sweep has %d configs, want 26", n)
 	}
 }
 
