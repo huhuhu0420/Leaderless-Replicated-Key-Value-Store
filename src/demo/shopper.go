@@ -2,6 +2,7 @@ package demo
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"dynamo/client"
@@ -49,10 +50,15 @@ type Draft struct {
 // that net runs (harness.Cluster.NewClient and Cluster.Net). Several
 // shoppers may share a user, like one person on a laptop and a phone.
 func NewShopper(user string, c *client.Client, net Runner) *Shopper {
-	panic("TODO")
+	shopper := Shopper{
+		user:   user,
+		client: c,
+		net:    net,
+	}
+	return &shopper
 }
 
-// Read gets the cart through via and merges its siblings. It writes nothing,
+// Read gets the cart through node and merges its siblings. It writes nothing,
 // so a conflict it sees is still in the store afterwards.
 //
 // Read and Write are separate so that the demo can interleave two shoppers:
@@ -61,33 +67,102 @@ func NewShopper(user string, c *client.Client, net Runner) *Shopper {
 //	p, _ := phone.Read("n1")         // neither has seen the other's write
 //	laptop.Write("n1", l, "jacket")
 //	phone.Write("n1", p, "hat")      // concurrent with jacket: two siblings
-func (s *Shopper) Read(via core.NodeID) (Draft, error) {
-	panic("TODO")
+func (s *Shopper) Read(node core.NodeID) (Draft, error) {
+	res, err := s.get(node)
+	if err != nil {
+		return Draft{}, fmt.Errorf("read: %w", err)
+	}
+	// union the concurrent results
+	cart, err := Merge(res.Values())
+	if err != nil {
+		return Draft{}, fmt.Errorf("read: %w", err)
+	}
+	return Draft{
+		Cart:     cart,
+		Siblings: len(res.Siblings),
+		ctx:      res.Ctx,
+	}, nil
 }
 
-// Write puts d's cart plus items through via, with d's context. With no
+// Write puts d's cart plus items through node, with d's context. With no
 // items it just writes the merge back, which resolves the conflict d saw.
 //
 // It returns an error wrapping ErrFailed or ErrUnknown if the Put did not
 // succeed.
-func (s *Shopper) Write(via core.NodeID, d Draft, items ...string) error {
-	panic("TODO")
+func (s *Shopper) Write(node core.NodeID, d Draft, items ...string) error {
+	cart := d.Cart
+	for _, item := range items {
+		cart = cart.Add(item)
+	}
+	if err := s.put(node, cart.Encode(), d.ctx); err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
+	return nil
 }
 
 // Add is Read followed at once by Write: the usual "add to cart" button.
 // Because nothing can happen in between, it never creates a conflict on its
 // own; only a partition or an interleaved Read/Write can.
-func (s *Shopper) Add(via core.NodeID, item string) error {
-	panic("TODO")
+func (s *Shopper) Add(node core.NodeID, item string) error {
+	d, err := s.Read(node)
+	if err != nil {
+		return fmt.Errorf("add: %w", err)
+	}
+	err = s.Write(node, d, item)
+	if err != nil {
+		return fmt.Errorf("add: %w", err)
+	}
+	return nil
 }
+
+// step is how far get and put advance virtual time between checks of the
+// callback.
+const (
+	step    = time.Millisecond
+	maxWait = time.Hour
+)
 
 // get and put run the network until the client's callback fires and return
 // its result. The client always calls back, at the latest after its own
 // timeout, so they terminate.
-func (s *Shopper) get(via core.NodeID) (client.GetResult, error) {
-	panic("TODO")
+func (s *Shopper) get(node core.NodeID) (client.GetResult, error) {
+	var res client.GetResult
+	done := false
+	s.client.Get(node, Key(s.user), func(r client.GetResult) {
+		res, done = r, true // runs inside RunFor below, never concurrently
+	})
+	for waited := time.Duration(0); !done; waited += step {
+		if waited >= maxWait {
+			return client.GetResult{}, fmt.Errorf("%w: no callback after %v", ErrUnknown, maxWait)
+		}
+		s.net.RunFor(step)
+	}
+	return res, outcomeErr(res.Outcome, res.Err)
 }
 
-func (s *Shopper) put(via core.NodeID, value []byte, ctx core.VClock) error {
-	panic("TODO")
+func (s *Shopper) put(node core.NodeID, value []byte, ctx core.VClock) error {
+	var res client.PutResult
+	done := false
+	s.client.Put(node, Key(s.user), value, ctx, func(r client.PutResult) {
+		res, done = r, true
+	})
+	for waited := time.Duration(0); !done; waited += step {
+		if waited >= maxWait {
+			return fmt.Errorf("%w: no callback after %v", ErrUnknown, maxWait)
+		}
+		s.net.RunFor(step)
+	}
+	return outcomeErr(res.Outcome, res.Err)
+}
+
+// outcomeErr maps a client outcome to this package's errors.
+func outcomeErr(o core.Outcome, msg string) error {
+	switch o {
+	case core.OK:
+		return nil
+	case core.Failed:
+		return fmt.Errorf("%w: %s", ErrFailed, msg)
+	default:
+		return fmt.Errorf("%w: %s", ErrUnknown, msg)
+	}
 }
