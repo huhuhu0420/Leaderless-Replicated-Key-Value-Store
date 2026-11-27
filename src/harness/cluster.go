@@ -25,7 +25,7 @@ const vnodes = 64
 //   - Its disk is kept. Synced data survives; data written but not synced
 //     yet may be partly lost.
 //
-// Restart builds a fresh Node on the same disk with the next epoch.
+// Restart builds a fresh Node on the same disk; it bumps its own epoch.
 type Cluster struct {
 	Cfg core.Config
 	Net *simnet.Network
@@ -34,7 +34,6 @@ type Cluster struct {
 	nodes    map[core.NodeID]*node.Node       // nil entry while crashed
 	files    map[core.NodeID]*storage.MemFile // each node's simulated disk
 	storages map[core.NodeID]core.Storage     // a storage.Log on files[id]; its index is lost on crash
-	epochs   map[core.NodeID]uint64           // epoch of the current (or last) incarnation
 	fps      *failpoints
 	disk     *rand.Rand // decides how much unsynced data a crash keeps
 
@@ -43,6 +42,10 @@ type Cluster struct {
 	// They use storage.Mem, not a Log: a Log would also hit the storage
 	// failpoints, so CrashAt would count hint writes too.
 	hints map[core.NodeID]core.Storage
+
+	// Each node's own durable state (its epoch). Kept on crash, like hints,
+	// and a Mem for the same reason.
+	meta map[core.NodeID]core.Storage
 }
 
 // NewCluster starts every node in cfg.Nodes. The same seed always produces
@@ -59,7 +62,7 @@ func NewCluster(cfg core.Config, seed int64) *Cluster {
 		files:    make(map[core.NodeID]*storage.MemFile),
 		storages: make(map[core.NodeID]core.Storage),
 		hints:    make(map[core.NodeID]core.Storage),
-		epochs:   make(map[core.NodeID]uint64),
+		meta:     make(map[core.NodeID]core.Storage),
 		// Separate from simnet's generator, so the disk does not
 		// change the order of network events.
 		disk: rand.New(rand.NewPCG(uint64(seed), 0)),
@@ -73,6 +76,7 @@ func NewCluster(cfg core.Config, seed int64) *Cluster {
 		c.files[id] = &storage.MemFile{}
 		c.storages[id] = c.openLog(id)
 		c.hints[id] = storage.NewMem()
+		c.meta[id] = storage.NewMem()
 		c.start(id)
 	}
 	return c
@@ -91,12 +95,13 @@ func (c *Cluster) openLog(id core.NodeID) core.Storage {
 // start builds a new incarnation of id on its existing Storage and
 // registers it on the network.
 func (c *Cluster) start(id core.NodeID) {
-	c.epochs[id]++ // the first incarnation gets epoch 1
-	n := node.New(id, c.Cfg, c.epochs[id], node.Deps{
+	// The node picks its epoch from Meta: one more than its last start.
+	n := node.New(id, c.Cfg, 0, node.Deps{
 		Ring:       c.ring,
 		Transport:  c.Net,
 		Storage:    c.storages[id],
 		Hints:      c.hints[id],
+		Meta:       c.meta[id],
 		Failpoints: c.fps,
 	})
 	n.Start()
