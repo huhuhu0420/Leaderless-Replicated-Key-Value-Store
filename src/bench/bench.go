@@ -36,10 +36,15 @@ type Result struct {
 
 	PutP50, PutP99 time.Duration
 	GetP50, GetP99 time.Duration
-	Throughput     float64 // completed operations per simulated second
-	SuccessRate    float64 // availability: fraction of operations that ended OK
-	PutSuccess     float64 // the same for Puts only
-	GetSuccess     float64 // the same for Gets only
+	// Throughput is completed operations per simulated second.
+	// Each client runs one op at a time, so it does 1 / latency ops per
+	// second. Nothing in the simulator gets busy, so clients never slow each
+	// other down, and Throughput ≈ Clients * (1 / mean latency).
+	// It does not show how much load the cluster can take.
+	Throughput  float64
+	SuccessRate float64 // availability: fraction of operations that ended OK
+	PutSuccess  float64 // the same for Puts only
+	GetSuccess  float64 // the same for Gets only
 
 	// StaleReadRate is the fraction of OK Gets that missed an OK Put.
 	// That Put had already ended when the Get started (a property 1 miss).

@@ -139,16 +139,16 @@ func TestSloppyDuplicateStandInAck(t *testing.T) {
 	wantNoReply(t, "duplicate stand-in ack", storeResp(n, fallback[0], id))
 }
 
-// Without Sloppy no hint timer is scheduled: the only timer is the put timeout,
-// and no StoreReq is ever sent to a node outside the first N.
+// Without Sloppy no hint timer is scheduled, and no StoreReq is ever sent to
+// a node outside the first N.
 func TestSloppyOffSendsNoHints(t *testing.T) {
 	cfg := cfgSloppy(5, 3)
 	cfg.Sloppy = false
 	n, replicas, _ := sloppySetup(t, cfg)
 	sloppyPut(t, n)
 
-	if len(n.net.timers) != 1 {
-		t.Errorf("%d timers scheduled, want only the put timeout", len(n.net.timers))
+	if slices.Contains(n.net.delays, cfg.Timeout/2) {
+		t.Errorf("hint timer scheduled with Sloppy off: delays %v", n.net.delays)
 	}
 	n.net.fireTimers()
 	_, envs := msgsOf[core.StoreReq](n.net.take())

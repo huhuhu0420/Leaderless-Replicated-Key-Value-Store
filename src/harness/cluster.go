@@ -5,6 +5,7 @@ package harness
 
 import (
 	"fmt"
+	"math/rand/v2"
 
 	"dynamo/client"
 	"dynamo/core"
@@ -19,19 +20,29 @@ const vnodes = 64
 
 // Cluster owns every node, each node's Storage, and the network.
 //
-// A crash is simulated: the Node object and its timers are thrown away, the
-// Storage is kept. Restart builds a fresh Node on the old Storage with the
-// next epoch.
+// A crash is simulated:
+//   - The Node object and its timers are thrown away (its memory).
+//   - Its disk is kept. Synced data survives; data written but not synced
+//     yet may be partly lost.
+//
+// Restart builds a fresh Node on the same disk with the next epoch.
 type Cluster struct {
 	Cfg core.Config
 	Net *simnet.Network
 
-	ring     *ring.Ring                 // shared by all nodes; membership is static
-	nodes    map[core.NodeID]*node.Node // nil entry while crashed
-	storages map[core.NodeID]core.Storage
-	hints    map[core.NodeID]core.Storage // sloppy quorum hints; kept on crash like storages
-	epochs   map[core.NodeID]uint64       // epoch of the current (or last) incarnation
+	ring     *ring.Ring                       // shared by all nodes; membership is static
+	nodes    map[core.NodeID]*node.Node       // nil entry while crashed
+	files    map[core.NodeID]*storage.MemFile // each node's simulated disk
+	storages map[core.NodeID]core.Storage     // a storage.Log on files[id]; its index is lost on crash
+	epochs   map[core.NodeID]uint64           // epoch of the current (or last) incarnation
 	fps      *failpoints
+	disk     *rand.Rand // decides how much unsynced data a crash keeps
+
+	// Sloppy quorum hints.
+	// Crash keeps them, as if they were on disk.
+	// They use storage.Mem, not a Log: a Log would also hit the storage
+	// failpoints, so CrashAt would count hint writes too.
+	hints map[core.NodeID]core.Storage
 }
 
 // NewCluster starts every node in cfg.Nodes. The same seed always produces
@@ -45,9 +56,13 @@ func NewCluster(cfg core.Config, seed int64) *Cluster {
 		Net:      simnet.New(seed),
 		ring:     ring.New(cfg.Nodes, vnodes),
 		nodes:    make(map[core.NodeID]*node.Node),
+		files:    make(map[core.NodeID]*storage.MemFile),
 		storages: make(map[core.NodeID]core.Storage),
 		hints:    make(map[core.NodeID]core.Storage),
 		epochs:   make(map[core.NodeID]uint64),
+		// Separate from simnet's generator, so the disk does not
+		// change the order of network events.
+		disk: rand.New(rand.NewPCG(uint64(seed), 0)),
 	}
 	c.fps = &failpoints{
 		cluster: c,
@@ -55,11 +70,22 @@ func NewCluster(cfg core.Config, seed int64) *Cluster {
 		crashOn: make(map[fpKey]int),
 	}
 	for _, id := range cfg.Nodes { // a slice, so the start order is fixed
-		c.storages[id] = storage.NewMem()
+		c.files[id] = &storage.MemFile{}
+		c.storages[id] = c.openLog(id)
 		c.hints[id] = storage.NewMem()
 		c.start(id)
 	}
 	return c
+}
+
+// openLog opens id's log on its disk, the way a starting node would.
+// Dropped(truncate) all bytes after a incomplete record
+func (c *Cluster) openLog(id core.NodeID) core.Storage {
+	l, err := storage.OpenLog(c.files[id], id, c.fps)
+	if err != nil {
+		panic(fmt.Sprintf("harness: open log of %s: %v", id, err))
+	}
+	return l
 }
 
 // start builds a new incarnation of id on its existing Storage and
@@ -82,11 +108,22 @@ func (c *Cluster) Crash(id core.NodeID) {
 	if c.nodes[id] == nil {
 		panic(fmt.Sprintf("harness: Crash(%s): not running", id))
 	}
-	c.Net.Unregister(id) // drops its timers and messages already on the way
+
+	// Step 1: stop the node. Its timers and the messages already on the
+	// way to it are dropped.
+	c.Net.Unregister(id)
 	c.nodes[id] = nil
+
+	// Step 2: the disk loses part of what was not synced yet.
+	// Put return before data synced to disk only when storage failpoints were set
+	c.files[id].Crash(c.disk)
+
+	// Step 3: reopen the log now(to let property checker read).
+	// it shows what is really on the disk of a crashed node.
+	c.storages[id] = c.openLog(id)
 }
 
-// Restart brings a crashed node back on its old Storage.
+// Restart brings a crashed node back on its disk.
 func (c *Cluster) Restart(id core.NodeID) {
 	if c.nodes[id] != nil {
 		panic(fmt.Sprintf("harness: Restart(%s): already running", id))
@@ -130,7 +167,8 @@ func (c *Cluster) NewClient(id core.NodeID) *client.Client {
 }
 
 // Stored reads the Object for key directly from id's Storage, bypassing the
-// network. For the checkers only. It works for a crashed node too.
+// network. For the checkers only. For a crashed node it shows what
+// survived on its disk.
 func (c *Cluster) Stored(id core.NodeID, key string) (core.Object, bool) {
 	return c.storages[id].Get(key)
 }

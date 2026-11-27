@@ -28,6 +28,17 @@ type pendingGet struct {
 	done    bool
 }
 
+// markSeen records that this node coordinated the client request id, so a
+// duplicate of it is ignored.
+// The entry expires after seenTTL so that seen does not grow forever. That
+// is safe as long as no message is delayed longer than seenTTL.
+func (n *Node) markSeen(id core.ReqID) {
+	n.seen[id] = true
+	n.deps.Transport.After(n.id, 2*n.cfg.Timeout, func() {
+		delete(n.seen, id)
+	})
+}
+
 func (n *Node) forward(to core.NodeID, msg any) {
 	n.deps.Transport.Send(
 		core.Envelope{
@@ -80,7 +91,8 @@ func (n *Node) checkPendingGet(pending *pendingGet) {
 // handleClientPut coordinates a write.
 //
 //  1. If this node is not among the first N of the key's preference list,
-//     forward the ClientPut to one that is and stop.
+//     forward the ClientPut to one that is, failing over to the next if no
+//     ForwardAck comes back, and stop. Otherwise ack the forwarder, if any.
 //  2. obj, dot := dvv.Put(local object, n.id, msg.Ctx, msg.Value)
 //  3. Persist obj locally. Failpoint FPCoordAfterLocalPersist.
 //     The local write counts as the first ack.
@@ -88,17 +100,17 @@ func (n *Node) checkPendingGet(pending *pendingGet) {
 //
 // Step 3 must come before step 4: if a remote replica stored a Dot that this
 // node then lost in a crash, the node would assign the same Dot again.
-func (n *Node) handleClientPut(msg core.ClientPut) {
+func (n *Node) handleClientPut(from core.NodeID, msg core.ClientPut) {
 	nodes := n.deps.Ring.PreferenceList(msg.Key, n.cfg.N)
 	// 1 Check ownership
 	if !slices.Contains(nodes, n.id) {
-		n.forward(nodes[0], msg)
+		n.forwardWithFailover(msg.ID, msg, nodes)
 		return
 	}
+	n.ackForward(from, msg.ID)
 	if n.seen[msg.ID] { // deduplicate msg
 		return
 	}
-	n.seen[msg.ID] = true
 	// 2 Get dot of this request
 	obj, ok := n.deps.Storage.Get(msg.Key)
 	if !ok {
@@ -107,8 +119,9 @@ func (n *Node) handleClientPut(msg core.ClientPut) {
 	newObj, dot := dvv.Put(obj, n.id, msg.Ctx, msg.Value)
 	// 3 Write in storage
 	if err := n.deps.Storage.Put(msg.Key, newObj); err != nil {
-		return
+		return // not marked seen: a duplicate of this request may try again
 	}
+	n.markSeen(msg.ID)
 	if n.hit(core.FPCoordAfterLocalPersist) {
 		return
 	}
@@ -171,11 +184,16 @@ func (n *Node) onStoreResp(from core.NodeID, msg core.StoreResp) {
 	n.checkPendingPut(pending)
 }
 
-// onPutTimeout replies with an error if W acks have not arrived. Nothing is
-// rolled back (property 2c).
+// onPutTimeout forgets the write and replies with an error if W acks have
+// not arrived. Nothing is rolled back (property 2c).
 func (n *Node) onPutTimeout(id core.ReqID) {
 	pending, ok := n.puts[id]
-	if !ok || pending.done == true {
+	if !ok {
+		return
+	}
+	// Nothing needs the entry after the timeout
+	delete(n.puts, id)
+	if pending.done {
 		return
 	}
 	pending.done = true
@@ -215,20 +233,22 @@ func (n *Node) onHintTimeout(id core.ReqID) {
 	}
 }
 
-// handleClientGet coordinates a read: forward if not a replica of the key,
-// otherwise send FetchReq to the other N-1 replicas, count the local object
-// as the first reply, and schedule the timeout.
-func (n *Node) handleClientGet(msg core.ClientGet) {
+// handleClientGet coordinates a read: forward with failover if not a replica
+// of the key, otherwise ack the forwarder (if any), send FetchReq to the
+// other N-1 replicas, count the local object as the first reply, and
+// schedule the timeout.
+func (n *Node) handleClientGet(from core.NodeID, msg core.ClientGet) {
 	nodes := n.deps.Ring.PreferenceList(msg.Key, n.cfg.N)
 	// 1 Check ownership
 	if !slices.Contains(nodes, n.id) {
-		n.forward(nodes[0], msg)
+		n.forwardWithFailover(msg.ID, msg, nodes)
 		return
 	}
+	n.ackForward(from, msg.ID)
 	if n.seen[msg.ID] { // deduplicate msg
 		return
 	}
-	n.seen[msg.ID] = true
+	n.markSeen(msg.ID)
 	// 2 Get local result
 	pending := pendingGet{
 		client:  msg,
@@ -304,6 +324,9 @@ func (n *Node) onGetTimeout(id core.ReqID) {
 }
 
 func (n *Node) readRepair(pending *pendingGet) {
+	if n.cfg.NoReadRepair {
+		return
+	}
 	ids := slices.Sorted(maps.Keys(pending.replies))
 	merged := core.Object{}
 	for _, id := range ids {
