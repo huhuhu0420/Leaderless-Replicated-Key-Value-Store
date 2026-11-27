@@ -29,15 +29,15 @@ func (w *world) paint(s, codes string) string {
 
 // show prints one row per node: whether it is up, its copy of every cart
 // (each sibling as its own item list), and the hints it holds for other
-// replicas. Cells that changed since the last show are highlighted. It reads
-// storage directly, bypassing the network, so it shows a crashed node too.
+// replicas. Cells that changed since the last show are highlighted.
 func (w *world) show() {
-	if len(w.groups) == 0 {
+	snap := w.snapshot()
+	if len(snap.Groups) == 0 {
 		fmt.Fprintf(w.out, "  network: connected\n")
 	} else {
-		parts := make([]string, len(w.groups))
-		for i, g := range w.groups {
-			parts[i] = "[" + strings.Join(ids(g), " ") + "]"
+		parts := make([]string, len(snap.Groups))
+		for i, g := range snap.Groups {
+			parts[i] = "[" + strings.Join(g, " ") + "]"
 		}
 		fmt.Fprintf(w.out, "  network: %s\n", w.paint("partitioned "+strings.Join(parts, " | "), ansiYellow))
 	}
@@ -49,21 +49,20 @@ func (w *world) show() {
 	header = append(header, "hints held for others")
 
 	var rows [][]string
-	for _, id := range w.c.Cfg.Nodes {
+	for _, n := range snap.Nodes {
 		status := "up"
-		if !w.c.Up(id) {
+		if !n.Up {
 			status = "DOWN"
 		}
-		name := string(id)
-		if len(w.users) > 0 && slices.Contains(w.c.Replicas(demo.Key(w.users[0])), id) {
+		name := n.ID
+		if n.Replica {
 			name += " *"
 		}
 		row := []string{name, status}
 		for _, u := range w.users {
-			obj, _ := w.c.Stored(id, demo.Key(u))
-			row = append(row, siblings(obj))
+			row = append(row, versionsText(n.Carts[demo.Key(u)]))
 		}
-		row = append(row, w.hints(id))
+		row = append(row, w.hintsText(n.Hints))
 		rows = append(rows, row)
 	}
 
@@ -116,39 +115,31 @@ func (w *world) changed(key, cell string) bool {
 	return ok && old != cell
 }
 
-// siblings renders an object as its versions, "[a b] | [a c]", or "-".
-func siblings(obj core.Object) string {
-	if len(obj.Siblings) == 0 {
+// versionsText renders a cart's versions as "[a b] | [a c]", or "-".
+func versionsText(vs [][]string) string {
+	if len(vs) == 0 {
 		return "-"
 	}
-	parts := make([]string, 0, len(obj.Siblings))
-	for _, s := range obj.Siblings {
-		c, err := demo.Decode(s.Value)
-		if err != nil {
-			parts = append(parts, "?")
-			continue
-		}
-		parts = append(parts, items(c))
+	parts := make([]string, len(vs))
+	for i, v := range vs {
+		parts[i] = "[" + strings.Join(v, " ") + "]"
 	}
 	return strings.Join(parts, " | ")
 }
 
-// hints renders the hints id keeps as a stand-in, e.g. "for n1: [bread milk]".
-// The hint key is "<replica>/<key>"; the cart name is shown only when there
-// is more than one cart.
-func (w *world) hints(id core.NodeID) string {
-	hs := w.c.Hints(id)
+// hintsText renders hints as "for n1: [bread milk]". The cart name is shown
+// only when there is more than one cart.
+func (w *world) hintsText(hs []HintView) string {
 	if len(hs) == 0 {
 		return "-"
 	}
-	var parts []string
-	for _, k := range sortedKeys(hs) {
-		replica, key, _ := strings.Cut(k, "/")
-		label := "for " + replica
+	parts := make([]string, len(hs))
+	for i, h := range hs {
+		label := "for " + h.For
 		if len(w.users) > 1 {
-			label += " " + key
+			label += " " + h.Cart
 		}
-		parts = append(parts, label+": "+siblings(hs[k]))
+		parts[i] = label + ": " + versionsText(h.Versions)
 	}
 	return strings.Join(parts, ", ")
 }

@@ -1,0 +1,97 @@
+package main
+
+import (
+	"slices"
+	"strings"
+
+	"dynamo/core"
+	"dynamo/demo"
+)
+
+// Snapshot is the whole visible state after one step of the demo. The
+// terminal table (show) and the web replay (-html) are both drawn from it.
+type Snapshot struct {
+	Scene      int        `json:"scene"`
+	SceneTitle string     `json:"sceneTitle"`
+	Command    string     `json:"command,omitempty"`   // as run, after $r0 substitution
+	OK         *bool      `json:"ok,omitempty"`        // outcome of add/read/write, if any
+	Result     string     `json:"result,omitempty"`    // its message
+	Narration  []string   `json:"narration,omitempty"` // say lines of this step
+	Time       string     `json:"time"`                // virtual time
+	Groups     [][]string `json:"groups,omitempty"`    // partition, nil when connected
+	Devices    []string   `json:"devices"`
+	Nodes      []NodeView `json:"nodes"`
+}
+
+// NodeView is one node: whether it runs, whether it is a replica of the
+// first cart, its copy of every cart, and the hints it holds for others.
+type NodeView struct {
+	ID      string                `json:"id"`
+	Up      bool                  `json:"up"`
+	Replica bool                  `json:"replica"`
+	Carts   map[string][][]string `json:"carts"` // cart key -> one item list per sibling
+	Hints   []HintView            `json:"hints,omitempty"`
+}
+
+// HintView is a write a node keeps as a stand-in for replica For.
+type HintView struct {
+	For      string     `json:"for"`
+	Cart     string     `json:"cart"`
+	Versions [][]string `json:"versions"`
+}
+
+// snapshot reads every node's storage directly, bypassing the network, so a
+// crashed node is shown too.
+func (w *world) snapshot() Snapshot {
+	s := Snapshot{
+		Scene:      w.scene,
+		SceneTitle: w.title,
+		Time:       w.c.Net.Now().String(),
+	}
+	for _, g := range w.groups {
+		s.Groups = append(s.Groups, ids(g))
+	}
+	for name := range w.devices {
+		s.Devices = append(s.Devices, name)
+	}
+	slices.Sort(s.Devices)
+
+	var reps []core.NodeID
+	if len(w.users) > 0 {
+		reps = w.c.Replicas(demo.Key(w.users[0]))
+	}
+	for _, id := range w.c.Cfg.Nodes {
+		n := NodeView{
+			ID:      string(id),
+			Up:      w.c.Up(id),
+			Replica: slices.Contains(reps, id),
+			Carts:   map[string][][]string{},
+		}
+		for _, u := range w.users {
+			obj, _ := w.c.Stored(id, demo.Key(u))
+			n.Carts[demo.Key(u)] = versions(obj)
+		}
+		hs := w.c.Hints(id)
+		for _, k := range sortedKeys(hs) {
+			replica, key, _ := strings.Cut(k, "/")
+			n.Hints = append(n.Hints, HintView{For: replica, Cart: key, Versions: versions(hs[k])})
+		}
+		s.Nodes = append(s.Nodes, n)
+	}
+	return s
+}
+
+// versions decodes every sibling of obj into its sorted item list. A value
+// that is not a cart shows as ["?"].
+func versions(obj core.Object) [][]string {
+	out := [][]string{}
+	for _, sib := range obj.Siblings {
+		c, err := demo.Decode(sib.Value)
+		if err != nil {
+			out = append(out, []string{"?"})
+			continue
+		}
+		out = append(out, c.Items())
+	}
+	return out
+}

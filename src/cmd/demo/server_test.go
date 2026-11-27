@@ -1,0 +1,248 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+type client struct {
+	t   *testing.T
+	srv *httptest.Server
+}
+
+func newClient(t *testing.T) *client {
+	srv := httptest.NewServer(newServer(1).handler())
+	t.Cleanup(srv.Close)
+	return &client{t, srv}
+}
+
+func (c *client) post(path string, body any) response {
+	c.t.Helper()
+	b, _ := json.Marshal(body)
+	res, err := http.Post(c.srv.URL+path, "application/json", bytes.NewReader(b))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(res.Body)
+		c.t.Fatalf("POST %s: %s: %s", path, res.Status, msg)
+	}
+	var r response
+	if err := json.NewDecoder(res.Body).Decode(&r); err != nil {
+		c.t.Fatal(err)
+	}
+	return r
+}
+
+func (c *client) exec(line string) response {
+	c.t.Helper()
+	return c.post("/exec", map[string]string{"line": line})
+}
+
+func last(t *testing.T, r response) Snapshot {
+	t.Helper()
+	if len(r.Frames) == 0 {
+		t.Fatalf("no frames in %+v", r)
+	}
+	return r.Frames[len(r.Frames)-1]
+}
+
+func TestServerPage(t *testing.T) {
+	c := newClient(t)
+	res, err := http.Get(c.srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), "<svg id=\"net\"") {
+		t.Errorf("GET /: %s, %d bytes", res.Status, len(body))
+	}
+
+	res, err = http.Get(c.srv.URL + "/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var r response
+	if err := json.NewDecoder(res.Body).Decode(&r); err != nil || r.Mode != "sloppy" || len(r.Frames) == 0 {
+		t.Errorf("GET /state = %+v, %v; want the sloppy world with its first steps", r, err)
+	}
+	if !strings.HasPrefix(r.UpNext, "scene 1") {
+		t.Errorf("up next = %q, want scene 1", r.UpNext)
+	}
+}
+
+func TestServerExec(t *testing.T) {
+	c := newClient(t)
+	f := last(t, c.exec("add alice-phone n1 milk"))
+	if f.OK == nil || !*f.OK {
+		t.Errorf("add: %+v, want ok", f)
+	}
+	if r := c.exec("foo"); r.Error == "" || len(r.Frames) != 0 {
+		t.Errorf("unknown command: %+v, want an error and no step", r)
+	}
+	if r := c.exec("help"); !strings.Contains(r.Text, "commands:") {
+		t.Errorf("help: text %q", r.Text)
+	}
+	f = last(t, c.exec("crash n1"))
+	for _, n := range f.Nodes {
+		if n.ID == "n1" && n.Up {
+			t.Error("n1 still up after crash")
+		}
+	}
+	// Variables work from the browser too.
+	if f := last(t, c.exec("partition $r0,$r1,alice-laptop | $r2,$o0,$o1,alice-phone")); len(f.Groups) != 2 {
+		t.Errorf("partition: groups %v", f.Groups)
+	}
+}
+
+// stepUntil calls /step until done says stop, failing if the script ends.
+func (c *client) stepUntil(done func(Snapshot) bool) response {
+	c.t.Helper()
+	for range 200 {
+		r := c.post("/step", nil)
+		if r.Error != "" {
+			c.t.Fatalf("/step: %s", r.Error)
+		}
+		if done(last(c.t, r)) {
+			return r
+		}
+	}
+	c.t.Fatal("condition never met")
+	return response{}
+}
+
+func TestServerStep(t *testing.T) {
+	c := newClient(t)
+	total := c.post("/reset", map[string]bool{"strict": false}).Total
+	for {
+		r := c.post("/step", nil)
+		if r.Error != "" {
+			if r.UpNext != "" || len(r.Frames) != 0 {
+				t.Errorf("past the end: %+v, want no next step and no frames", r)
+			}
+			break
+		}
+		if len(r.Frames) != 1 || r.Total != total+1 {
+			t.Fatalf("/step added %d frames (total %d -> %d), want exactly one", len(r.Frames), total, r.Total)
+		}
+		total = r.Total
+	}
+	if total < 30 {
+		t.Errorf("only %d steps in the whole script", total)
+	}
+}
+
+// A scene start is a step of its own, and the say lines that follow it
+// arrive together as the next step.
+func TestServerStepNarration(t *testing.T) {
+	c := newClient(t)
+	f := last(t, c.post("/step", nil))
+	if f.Scene != 1 || f.Command != "" || len(f.Narration) != 0 {
+		t.Errorf("first step = %+v, want the bare start of scene 1", f)
+	}
+	f = last(t, c.post("/step", nil))
+	if len(f.Narration) != 2 { // "Five nodes..." and the sloppy "Quorums..."
+		t.Errorf("second step narration = %q, want both say lines", f.Narration)
+	}
+	if r := c.post("/step", nil); !strings.HasPrefix(last(t, r).Command, "add alice-laptop") {
+		t.Errorf("third step = %q, want the first add", last(t, r).Command)
+	}
+	if f := last(t, c.stepUntil(func(f Snapshot) bool { return len(f.Groups) == 2 })); f.Scene != 2 {
+		t.Errorf("partitioned in scene %d, want 2", f.Scene)
+	}
+}
+
+func TestServerResetStrict(t *testing.T) {
+	c := newClient(t)
+	c.exec("add alice-phone n1 milk")
+	r := c.post("/reset", map[string]bool{"strict": true})
+	if r.Mode != "strict" || r.Total != len(r.Frames) {
+		t.Fatalf("reset: %+v, want strict with the whole (fresh) history", r)
+	}
+	for _, f := range r.Frames {
+		for _, n := range f.Nodes {
+			if len(n.Carts["cart:alice"]) != 0 {
+				t.Fatal("reset kept the old cart")
+			}
+		}
+	}
+	f := last(t, c.stepUntil(func(f Snapshot) bool { return strings.HasPrefix(f.Command, "add alice-phone") }))
+	if f.OK == nil || *f.OK {
+		t.Errorf("strict scene 2: phone add %+v, want it to fail", f)
+	}
+	// Strict mode narration: "say Five nodes" then, past the sloppy line,
+	// the strict "Quorums" line, all in one step.
+	c.post("/reset", map[string]bool{"strict": true})
+	c.post("/step", nil)
+	if f := last(t, c.post("/step", nil)); len(f.Narration) != 2 || !strings.Contains(f.Narration[1], "strict") {
+		t.Errorf("strict narration = %q, want the general and the strict line", f.Narration)
+	}
+}
+
+// Typing a command that changes the cluster marks the run off script;
+// /rejoin then gives exactly the state and history of a clean run that got
+// as far, and the script carries on from there.
+func TestServerRejoin(t *testing.T) {
+	c := newClient(t)
+	for range 12 { // into scene 2
+		c.post("/step", nil)
+	}
+	if r := c.exec("help"); r.Off {
+		t.Error("help marked the run off script")
+	}
+	c.exec("crash $r0")
+	if r := c.exec("add alice-phone $r1 socks"); !r.Off {
+		t.Error("crash and add did not mark the run off script")
+	}
+
+	r := c.post("/rejoin", nil)
+	if r.Off || r.Error != "" {
+		t.Fatalf("rejoin: %+v", r)
+	}
+
+	clean := newClient(t)
+	var want response
+	for range 12 {
+		want = clean.post("/step", nil)
+	}
+	got, _ := json.Marshal(r.Frames)
+	exp, _ := json.Marshal(clean.post("/rejoin", nil).Frames) // a clean rejoin is a no-op replay
+	if string(got) != string(exp) || r.Total != want.Total || r.UpNext != want.UpNext {
+		t.Errorf("rejoined run differs from a clean run: total %d vs %d, up next %q vs %q",
+			r.Total, want.Total, r.UpNext, want.UpNext)
+	}
+	for _, n := range last(t, r).Nodes {
+		if !n.Up {
+			t.Errorf("%s still down after rejoin", n.ID)
+		}
+		for _, v := range n.Carts["cart:alice"] {
+			for _, item := range v {
+				if item == "socks" {
+					t.Errorf("%s still has the typed-in socks", n.ID)
+				}
+			}
+		}
+	}
+	if s := c.post("/step", nil); s.Error != "" || s.Total != r.Total+1 {
+		t.Errorf("step after rejoin: %+v", s)
+	}
+}
+
+// Rejoin keeps the mode.
+func TestServerRejoinStrict(t *testing.T) {
+	c := newClient(t)
+	c.post("/reset", map[string]bool{"strict": true})
+	c.post("/step", nil)
+	c.exec("crash n1")
+	if r := c.post("/rejoin", nil); r.Mode != "strict" {
+		t.Errorf("rejoin switched mode to %s", r.Mode)
+	}
+}

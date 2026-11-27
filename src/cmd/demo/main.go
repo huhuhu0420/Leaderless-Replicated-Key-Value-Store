@@ -7,6 +7,7 @@
 //	go run ./cmd/demo -strict    # the same script with strict quorums
 //	go run ./cmd/demo -scene 5   # just scene 5 (earlier scenes run silently)
 //	go run ./cmd/demo -i         # type commands yourself (try: help)
+//	go run ./cmd/demo -serve :8080     # live view in the browser
 package main
 
 import (
@@ -31,8 +32,17 @@ func main() {
 		seed        = flag.Int64("seed", 1, "simulation seed")
 		scene       = flag.Int("scene", 0, "show only this scene")
 		color       = flag.Bool("color", true, "use ANSI colors")
+		serveAddr   = flag.String("serve", "", "serve the live web view on this address, e.g. :8080")
 	)
 	flag.Parse()
+
+	if *serveAddr != "" {
+		if err := serve(*serveAddr, *seed); err != nil {
+			fmt.Fprintln(os.Stderr, "demo:", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	w := setup(*strict, *seed, os.Stdout)
 	w.color = *color

@@ -90,3 +90,78 @@ func TestBadCommands(t *testing.T) {
 		t.Error("unknown node: no error")
 	}
 }
+
+// frameAfter returns the first recorded frame of scene whose command starts
+// with prefix.
+func frameAfter(t *testing.T, frames []Snapshot, scene int, prefix string) Snapshot {
+	t.Helper()
+	for _, f := range frames {
+		if f.Scene == scene && strings.HasPrefix(f.Command, prefix) {
+			return f
+		}
+	}
+	t.Fatalf("no frame in scene %d starting with %q", scene, prefix)
+	return Snapshot{}
+}
+
+func hasHints(f Snapshot) bool {
+	for _, n := range f.Nodes {
+		if len(n.Hints) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRecordSloppy(t *testing.T) {
+	frames, err := record(false, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phone := frameAfter(t, frames, 2, "add alice-phone")
+	if phone.OK == nil || !*phone.OK {
+		t.Errorf("phone add in scene 2: ok = %v, want true", phone.OK)
+	}
+	if f := frameAfter(t, frames, 2, "run"); !hasHints(f) || len(f.Groups) != 2 {
+		t.Errorf("scene 2 after run: want hints and a 2-way partition, got %+v", f)
+	}
+	f := frameAfter(t, frames, 3, "run")
+	two := false
+	for _, n := range f.Nodes {
+		two = two || len(n.Carts["cart:alice"]) == 2
+	}
+	if !two || hasHints(f) {
+		t.Errorf("scene 3 after run: want a node with 2 versions and no hints left")
+	}
+	for _, fr := range frames {
+		if fr.Command == "show" {
+			t.Fatal("show was recorded as a step")
+		}
+	}
+}
+
+func TestRecordStrict(t *testing.T) {
+	frames, err := record(true, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phone := frameAfter(t, frames, 2, "add alice-phone")
+	if phone.OK == nil || *phone.OK || !strings.Contains(phone.Result, "add: read:") {
+		t.Errorf("phone add in scene 2 = %+v, want a failed read", phone)
+	}
+	for _, f := range frames {
+		if hasHints(f) {
+			t.Fatalf("hints recorded with sloppy quorum off: %+v", f)
+		}
+	}
+}
+
+// record runs the whole script silently in one mode and returns its steps.
+func record(strict bool, seed int64) ([]Snapshot, error) {
+	w := setup(strict, seed, io.Discard)
+	w.record = true
+	if err := runScript(w, script); err != nil {
+		return nil, err
+	}
+	return w.frames, nil
+}

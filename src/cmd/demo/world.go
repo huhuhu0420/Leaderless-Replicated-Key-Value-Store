@@ -36,8 +36,15 @@ type world struct {
 	step  bool          // pause before each scene after the first
 	in    *bufio.Reader // where pauses read Enter from
 	scene int           // scene being run, 0 before the first
+	title string        // its title
 	only  int           // -scene: show just this scene (0: all)
 	done  bool          // -scene: the requested scene has ended
+
+	// -serve: every step is recorded as a Snapshot for the web view.
+	record     bool
+	frames     []Snapshot
+	lastOK     *bool // outcome of the step being run, for its frame
+	lastResult string
 }
 
 type device struct {
@@ -108,12 +115,44 @@ func (w *world) exec(line string) error {
 	}
 	if cmd == "say" {
 		fmt.Fprintf(w.out, "%s\n", w.paint(args, ansiBold))
+		w.recordSay(args)
 		return nil
 	}
 	if w.echo {
 		fmt.Fprintf(w.out, "%s\n", w.paint("> "+line, ansiDim))
 	}
 
+	w.lastOK, w.lastResult = nil, ""
+	if err := w.run(cmd, args, f); err != nil {
+		return err
+	}
+	// show, help and where change nothing, and the replay always shows the
+	// state, so they are not steps of their own.
+	if w.record && cmd != "show" && cmd != "help" && cmd != "where" {
+		s := w.snapshot()
+		s.Command, s.OK, s.Result = line, w.lastOK, w.lastResult
+		w.frames = append(w.frames, s)
+	}
+	return nil
+}
+
+// recordSay adds narration to the replay. Consecutive say lines form one
+// step, shown before the command that follows them.
+func (w *world) recordSay(text string) {
+	if !w.record {
+		return
+	}
+	if n := len(w.frames); n > 0 && w.frames[n-1].Command == "" && len(w.frames[n-1].Narration) > 0 {
+		w.frames[n-1].Narration = append(w.frames[n-1].Narration, text)
+		return
+	}
+	s := w.snapshot()
+	s.Narration = []string{text}
+	w.frames = append(w.frames, s)
+}
+
+// run executes one command; exec has already parsed and echoed it.
+func (w *world) run(cmd, args string, f []string) error {
 	switch cmd {
 	case "device": // device <name> <user>
 		if len(f) != 2 {
@@ -152,6 +191,7 @@ func (w *world) exec(line string) error {
 			return nil
 		}
 		d.draft = &dr
+		w.outcome(true, fmt.Sprintf("%s read %s via %s (%d version(s))", f[0], items(dr.Cart), f[1], dr.Siblings))
 		note := ""
 		if dr.Siblings > 1 {
 			note = w.paint(fmt.Sprintf("   <- %d concurrent versions, merged by the cart", dr.Siblings), ansiYellow)
@@ -255,10 +295,18 @@ func (w *world) device(f []string, n int, usage string) (*device, error) {
 // result prints the outcome of a store operation.
 func (w *world) result(err error, format string, a ...any) {
 	if err != nil {
+		w.outcome(false, err.Error())
 		fmt.Fprintf(w.out, "  %s %v\n", w.paint("FAILED", ansiRed), err)
 		return
 	}
-	fmt.Fprintf(w.out, "  %s %s\n", w.paint("ok", ansiGreen), fmt.Sprintf(format, a...))
+	msg := fmt.Sprintf(format, a...)
+	w.outcome(true, msg)
+	fmt.Fprintf(w.out, "  %s %s\n", w.paint("ok", ansiGreen), msg)
+}
+
+// outcome remembers how the step went, for its recorded frame.
+func (w *world) outcome(ok bool, msg string) {
+	w.lastOK, w.lastResult = &ok, msg
 }
 
 // startScene handles "scene <n> <title>". Scenes before -scene still run,
@@ -276,8 +324,11 @@ func (w *world) startScene(args string) error {
 	if w.step && w.scene > 0 && w.out == w.screen {
 		w.pause()
 	}
-	w.scene = n
+	w.scene, w.title = n, title
 	w.out = w.screen
+	if w.record {
+		w.frames = append(w.frames, w.snapshot())
+	}
 	if w.only > 0 && n < w.only {
 		w.out = io.Discard
 		return nil
