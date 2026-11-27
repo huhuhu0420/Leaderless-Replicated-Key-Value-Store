@@ -68,7 +68,9 @@ svg { width: 100%; height: auto; display: block; }
 .tag.downtag { border-color: var(--bad); color: var(--bad); }
 .sub { font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
 .sub.conflict { color: var(--warn); font-weight: 600; }
-.ver { border: 1px solid var(--line); border-radius: 8px; padding: 6px; margin-bottom: 6px; display: flex; flex-wrap: wrap; gap: 4px; }
+.ver { border: 1px solid var(--line); border-radius: 8px; padding: 6px; margin-bottom: 6px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.ver .dot { margin-left: auto; font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--muted); }
+.ver.conflict .dot { color: var(--warn); }
 .ver.conflict { border-color: var(--warn); }
 .ver.hint { border-style: dashed; }
 .chip { background: var(--chip); border-radius: 5px; padding: 1px 7px; font-size: 14px; }
@@ -137,9 +139,10 @@ body.busy { cursor: progress; }
   <header>
     <h1>Dynamo shopping-cart demo</h1>
     <span class="mode" id="mode"></span>
-    <div class="seg" role="group" aria-label="Start over">
-      <button type="button" id="resetSloppy">Reset: sloppy</button>
-      <button type="button" id="resetStrict">Reset: strict</button>
+    <div class="seg" id="modes" role="group" aria-label="Setup (starts over)">
+      <button type="button" data-mode="script" title="The demo script, sloppy quorum (R=1, W=2)">Demo script</button>
+      <button type="button" data-mode="strict" title="The same script with strict quorums (R=2, W=2)">Script &middot; strict</button>
+      <button type="button" data-mode="basic" title="N=3, R=2, W=2, strict quorum, no script: build any scenario">Basic</button>
     </div>
     <button type="button" class="rejoin" id="rejoin" hidden
       title="Rebuild the cluster and replay the script up to here, without the changes you made">&#8617; Back to script</button>
@@ -169,6 +172,7 @@ body.busy { cursor: progress; }
         <button type="submit" data-op="add">Add</button>
         <button type="button" data-op="read">Read</button>
         <button type="button" data-op="write">Write</button>
+        <button type="button" data-op="remove" title="Write the last read cart without the item">Remove</button>
       </form>
       <div class="quick">
         <button type="button" data-line="partition $r0,$r1,alice-laptop | $r2,$o0,$o1,alice-phone">Partition</button>
@@ -326,8 +330,9 @@ function versionsBlock(vs, hintFor) {
   if (conflict) box.append(el("div", { class: "sub conflict" }, vs.length + " versions (siblings)"));
   for (const v of vs) {
     const card = el("div", { class: "ver" + (conflict ? " conflict" : "") + (hintFor ? " hint" : "") });
-    if (!v.length) card.append(el("span", { class: "empty" }, "empty cart"));
-    for (const item of v) card.append(el("span", { class: "chip" }, item));
+    if (!v.items.length) card.append(el("span", { class: "empty" }, "empty cart"));
+    for (const item of v.items) card.append(el("span", { class: "chip" }, item));
+    card.append(el("span", { class: "dot", title: "dot: the version (coordinator, counter) this sibling got" }, v.dot));
     box.append(card);
   }
   return box;
@@ -391,21 +396,28 @@ function render(flash) {
 
 // Next: while looking back through history it moves the view forward one
 // step; at the latest step it plays the next step of the script.
-let upNext = "", sceneProgress = "", offScript = false;
+let upNext = "", sceneProgress = "", offScript = false, scripted = true;
 function next() {
   if (idx < frames().length - 1) go(idx + 1, true);
   else if (upNext) send("/step");
 }
 
+// at is sent with every action: if the page shows an earlier step, the
+// server drops the steps after it and acts from there.
+function at() { return idx < frames().length - 1 ? idx : undefined; }
+
 function showUpNext() {
   const p = $("upNext"), atEnd = idx === frames().length - 1;
   p.replaceChildren();
-  if (offScript && atEnd) {
+  if (offScript && scripted && atEnd) {
     p.append(el("span", { class: "off" }, "Off script: "),
       el("span", { class: "k" }, "you changed the cluster, so the narration may not match. "));
   }
   if (!atEnd) {
-    p.append(el("span", { class: "k" }, "Viewing history \u2014 Next shows step " + (idx + 2) + "."));
+    p.append(el("span", { class: "k" }, "Viewing step " + (idx + 1) + " \u2014 Next moves forward; any action here drops steps " +
+      (idx + 2) + "\u2013" + frames().length + " and continues from step " + (idx + 1) + "."));
+  } else if (!scripted) {
+    p.append(el("span", { class: "k" }, "Basic mode, no script: build any scenario with the controls above."));
   } else if (upNext) {
     p.append(el("span", { class: "k" }, "Up next" + (sceneProgress ? " (scene " + sceneProgress + ")" : "") + ": "),
       el("code", {}, upNext));
@@ -430,24 +442,32 @@ function fillSelects(f) {
   }
 }
 
-// apply takes a server reply: new steps are appended and shown, the mode
-// and the next scripted scene are updated.
-function apply(r, replace) {
-  if (replace) all = [];
-  const before = all.length;
+// apply takes a server reply: new steps are appended and shown (or, after a
+// rewind or a reset, the history is replaced), and the mode and the next
+// scripted step are updated. flash: highlight what the newest step changed.
+const modeLabel = {
+  script: "demo script \u00b7 sloppy \u00b7 R=1 W=2",
+  strict: "demo script \u00b7 strict \u00b7 R=2 W=2",
+  basic: "basic \u00b7 N=3 R=2 W=2 \u00b7 strict",
+};
+function apply(r, flash) {
+  const prev = all.length;
+  if (r.replace) all = [];
   all = all.concat(r.frames || []);
-  $("mode").textContent = r.mode === "strict" ? "strict quorum \u00b7 R=2 W=2" : "sloppy quorum \u00b7 R=1 W=2";
+  $("mode").textContent = modeLabel[r.mode] || r.mode;
   $("mode").className = "mode " + r.mode;
+  for (const b of document.querySelectorAll("#modes button")) b.setAttribute("aria-pressed", String(b.dataset.mode === r.mode));
+  scripted = r.scripted !== false;
   upNext = r.upNext || "";
   offScript = !!r.offScript;
-  $("rejoin").hidden = !offScript;
+  $("rejoin").hidden = !(offScript && scripted);
   sceneProgress = r.scene || "";
   $("err").textContent = r.error || "";
   const t = $("text");
   t.hidden = !r.text;
   t.textContent = r.text || "";
-  // Jump to the newest step; changed nodes flash (not after a reset).
-  if (all.length > before) go(all.length - 1, !replace);
+  // Jump to the newest step.
+  if (r.replace || all.length > prev) go(all.length - 1, flash);
   else render(false);
 }
 
@@ -455,11 +475,13 @@ async function send(path, body) {
   if (busy) return;
   busy = true;
   document.body.classList.add("busy");
+  body = body || {};
+  if ((path === "/exec" || path === "/step") && at() !== undefined) body.at = at();
   try {
     const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body || {}) });
+      body: JSON.stringify(body) });
     if (!res.ok) throw new Error(await res.text());
-    apply(await res.json(), path === "/reset" || path === "/rejoin");
+    apply(await res.json(), path === "/exec" || path === "/step");
   } catch (e) {
     $("err").textContent = "request failed: " + e.message + " (is the demo server still running?)";
   } finally {
@@ -493,7 +515,7 @@ $("cmdInput").addEventListener("keydown", e => {
 
 function shop(op) {
   const dev = $("dev").value, node = $("node").value, item = $("item").value.trim().replace(/\s+/g, "_");
-  if (op === "add" && !item) { $("item").focus(); return; }
+  if ((op === "add" || op === "remove") && !item) { $("item").focus(); return; }
   run(op + " " + dev + " " + node + (op === "read" || !item ? "" : " " + item));
   if (op !== "read") $("item").value = "";
 }
@@ -502,8 +524,7 @@ for (const b of $("shop").querySelectorAll("button[type=button]")) b.addEventLis
 for (const b of document.querySelectorAll(".quick button")) b.addEventListener("click", () => run(b.dataset.line));
 
 $("rejoin").addEventListener("click", () => send("/rejoin"));
-$("resetSloppy").addEventListener("click", () => send("/reset", { strict: false }));
-$("resetStrict").addEventListener("click", () => send("/reset", { strict: true }));
+for (const b of document.querySelectorAll("#modes button")) b.addEventListener("click", () => send("/reset", { mode: b.dataset.mode }));
 $("prev").addEventListener("click", () => go(idx - 1, false));
 $("next").addEventListener("click", next);
 $("slider").addEventListener("input", e => go(+e.target.value, false));

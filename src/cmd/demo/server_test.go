@@ -71,7 +71,7 @@ func TestServerPage(t *testing.T) {
 	}
 	defer res.Body.Close()
 	var r response
-	if err := json.NewDecoder(res.Body).Decode(&r); err != nil || r.Mode != "sloppy" || len(r.Frames) == 0 {
+	if err := json.NewDecoder(res.Body).Decode(&r); err != nil || r.Mode != modeScript || len(r.Frames) == 0 {
 		t.Errorf("GET /state = %+v, %v; want the sloppy world with its first steps", r, err)
 	}
 	if !strings.HasPrefix(r.UpNext, "scene 1") {
@@ -121,7 +121,7 @@ func (c *client) stepUntil(done func(Snapshot) bool) response {
 
 func TestServerStep(t *testing.T) {
 	c := newClient(t)
-	total := c.post("/reset", map[string]bool{"strict": false}).Total
+	total := c.post("/reset", map[string]string{"mode": modeScript}).Total
 	for {
 		r := c.post("/step", nil)
 		if r.Error != "" {
@@ -163,8 +163,8 @@ func TestServerStepNarration(t *testing.T) {
 func TestServerResetStrict(t *testing.T) {
 	c := newClient(t)
 	c.exec("add alice-phone n1 milk")
-	r := c.post("/reset", map[string]bool{"strict": true})
-	if r.Mode != "strict" || r.Total != len(r.Frames) {
+	r := c.post("/reset", map[string]string{"mode": modeStrict})
+	if r.Mode != modeStrict || r.Total != len(r.Frames) {
 		t.Fatalf("reset: %+v, want strict with the whole (fresh) history", r)
 	}
 	for _, f := range r.Frames {
@@ -180,7 +180,7 @@ func TestServerResetStrict(t *testing.T) {
 	}
 	// Strict mode narration: "say Five nodes" then, past the sloppy line,
 	// the strict "Quorums" line, all in one step.
-	c.post("/reset", map[string]bool{"strict": true})
+	c.post("/reset", map[string]string{"mode": modeStrict})
 	c.post("/step", nil)
 	if f := last(t, c.post("/step", nil)); len(f.Narration) != 2 || !strings.Contains(f.Narration[1], "strict") {
 		t.Errorf("strict narration = %q, want the general and the strict line", f.Narration)
@@ -224,7 +224,7 @@ func TestServerRejoin(t *testing.T) {
 			t.Errorf("%s still down after rejoin", n.ID)
 		}
 		for _, v := range n.Carts["cart:alice"] {
-			for _, item := range v {
+			for _, item := range v.Items {
 				if item == "socks" {
 					t.Errorf("%s still has the typed-in socks", n.ID)
 				}
@@ -239,10 +239,96 @@ func TestServerRejoin(t *testing.T) {
 // Rejoin keeps the mode.
 func TestServerRejoinStrict(t *testing.T) {
 	c := newClient(t)
-	c.post("/reset", map[string]bool{"strict": true})
+	c.post("/reset", map[string]string{"mode": modeStrict})
 	c.post("/step", nil)
 	c.exec("crash n1")
-	if r := c.post("/rejoin", nil); r.Mode != "strict" {
+	if r := c.post("/rejoin", nil); r.Mode != modeStrict {
 		t.Errorf("rejoin switched mode to %s", r.Mode)
+	}
+}
+
+// Basic mode: N=3, R=2, W=2 strict, no script. Switching back gives the
+// script from its start.
+func TestServerBasicMode(t *testing.T) {
+	c := newClient(t)
+	c.post("/step", nil)
+	r := c.post("/reset", map[string]string{"mode": modeBasic})
+	if r.Mode != modeBasic || r.Scripted || r.UpNext != "" {
+		t.Fatalf("basic reset: %+v, want no script", r)
+	}
+	if s := c.post("/step", nil); s.Error == "" {
+		t.Error("/step in basic mode: no error")
+	}
+	if f := last(t, c.exec("add alice-phone n1 milk")); f.OK == nil || !*f.OK {
+		t.Errorf("add in basic mode: %+v", f)
+	}
+	// Strict quorum: the side with one replica cannot write.
+	c.exec("partition $r0,$r1,alice-laptop | $r2,$o0,$o1,alice-phone")
+	if f := last(t, c.exec("add alice-phone $r2 tea")); f.OK == nil || *f.OK {
+		t.Errorf("add on the one-replica side in basic mode: %+v, want it to fail", f)
+	}
+
+	r = c.post("/reset", map[string]string{"mode": modeScript})
+	if !r.Scripted || !strings.HasPrefix(r.UpNext, "scene 1") {
+		t.Errorf("back to the script: %+v, want it from scene 1", r)
+	}
+}
+
+func frameJSON(t *testing.T, fs []Snapshot) string {
+	t.Helper()
+	b, err := json.Marshal(fs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// Acting while looking at an earlier step drops the later steps and carries
+// on from that step's exact state.
+func TestServerRewind(t *testing.T) {
+	c := newClient(t)
+	var r response
+	for range 12 {
+		r = c.post("/step", nil)
+	}
+	full := c.post("/rejoin", nil).Frames // the whole history, unchanged
+	if len(full) != r.Total {
+		t.Fatalf("history has %d steps, want %d", len(full), r.Total)
+	}
+
+	// Next from step 6: the same step 7 as before, and nothing after it.
+	at := 5
+	s := c.post("/step", map[string]any{"at": at})
+	if !s.Replace || s.Total != at+2 {
+		t.Fatalf("step at %d: replace %v, total %d; want the history cut to %d steps", at, s.Replace, s.Total, at+2)
+	}
+	if frameJSON(t, s.Frames) != frameJSON(t, full[:at+2]) {
+		t.Error("replayed history differs from the original")
+	}
+
+	// A typed command from step 4: steps 5.. are gone, the command is step 5.
+	at = 3
+	e := c.post("/exec", map[string]any{"line": "crash n1", "at": at})
+	if e.Total != at+2 || last(t, e).Command != "crash n1" {
+		t.Fatalf("exec at %d: total %d, last %q", at, e.Total, last(t, e).Command)
+	}
+	if frameJSON(t, e.Frames[:at+1]) != frameJSON(t, full[:at+1]) {
+		t.Error("steps before the rewind point changed")
+	}
+	if !e.Off {
+		t.Error("typed command after rewind: not marked off script")
+	}
+
+	// Rewinding to before the typed command clears the off-script mark, and
+	// the script picks up where that step was.
+	b := c.post("/step", map[string]any{"at": at})
+	if b.Off || frameJSON(t, b.Frames) != frameJSON(t, full[:at+2]) {
+		t.Errorf("step at %d after a typed command: off %v, or history differs", at, b.Off)
+	}
+
+	// "at" equal to the latest step changes nothing.
+	n := c.post("/step", map[string]any{"at": b.Total - 1})
+	if n.Replace || n.Total != b.Total+1 {
+		t.Errorf("step at the latest step: replace %v, total %d", n.Replace, n.Total)
 	}
 }

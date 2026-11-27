@@ -165,3 +165,54 @@ func record(strict bool, seed int64) ([]Snapshot, error) {
 	}
 	return w.frames, nil
 }
+
+// Scenes 7 and 8 in both modes: the forwarded write reaches the second
+// replica while the first is down, and the merge brings the removed hat
+// back.
+func TestScriptFailoverAndRemoval(t *testing.T) {
+	for _, strict := range []bool{false, true} {
+		w := setup(strict, 1, io.Discard)
+		var out bytes.Buffer
+		w.out, w.screen, w.echo = &out, &out, true
+		if err := runScript(w, script); err != nil {
+			t.Fatal(err)
+		}
+		text := out.String()
+		r0, r1, o0 := w.vars["$r0"], w.vars["$r1"], w.vars["$o0"]
+
+		s7 := scene(text, 7)
+		if want := "ok alice-phone added scarf via " + o0 + " — coordinated by " + r1; !strings.Contains(s7, want) {
+			t.Errorf("strict=%v scene 7: want %q (failover past %s):\n%s", strict, want, r0, s7)
+		}
+
+		s8 := scene(text, 8)
+		if !strings.Contains(s8, "removed hat") || !strings.Contains(s8, "2 concurrent versions") {
+			t.Errorf("strict=%v scene 8: want the removal and a 2-version read:\n%s", strict, s8)
+		}
+		lastRead := s8[strings.LastIndex(s8, "ok alice-laptop read"):]
+		lastRead = lastRead[:strings.Index(lastRead, "\n")]
+		if !strings.Contains(lastRead, " hat ") {
+			t.Errorf("strict=%v scene 8: the merged read %q should have the hat back", strict, lastRead)
+		}
+		// Only the hat differs between the two versions.
+		f := w.snapshot().Nodes[0].Carts["cart:alice"]
+		if len(f) != 2 || len(f[1].Items)-len(f[0].Items) != 2 { // the other one also has gloves
+			t.Errorf("strict=%v scene 8 versions = %+v, want the same cart without hat, and with hat and gloves", strict, f)
+		}
+	}
+}
+
+// Recorded frames carry each sibling's dot.
+func TestRecordDots(t *testing.T) {
+	frames, err := record(false, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range frames[len(frames)-1].Nodes {
+		for _, v := range n.Carts["cart:alice"] {
+			if !regexp.MustCompile(`^\(n[0-9]+,[0-9]+\)$`).MatchString(v.Dot) {
+				t.Errorf("%s: dot %q, want like (n5,3)", n.ID, v.Dot)
+			}
+		}
+	}
+}

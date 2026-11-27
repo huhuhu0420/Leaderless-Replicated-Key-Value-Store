@@ -134,3 +134,48 @@ func TestShopperAddReportsFailedStep(t *testing.T) {
 		t.Errorf("Add error %q does not say the read failed (want prefix \"add: read:\")", got)
 	}
 }
+
+// Set writes exactly the given items, and the coordinator's dot is kept.
+func TestShopperSetAndLastDot(t *testing.T) {
+	c := cluster3(t)
+	alice := shopper(c, "alice", "alice-phone")
+	for _, item := range []string{"milk", "eggs"} {
+		if err := alice.Add("n1", item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if dot := alice.LastDot(); dot.Node != "n1" || dot.Counter == 0 {
+		t.Errorf("LastDot = %v, want a dot of coordinator n1", dot)
+	}
+	if err := alice.Set("n1", mustRead(t, alice, "n1"), "milk"); err != nil {
+		t.Fatal(err)
+	}
+	wantCart(t, mustRead(t, alice, "n1"), 1, "milk")
+}
+
+// The union-merge anomaly: a removal concurrent with a write from an older
+// read is undone by the merge.
+func TestShopperRemovalComesBack(t *testing.T) {
+	c := cluster3(t)
+	laptop := shopper(c, "alice", "alice-laptop")
+	phone := shopper(c, "alice", "alice-phone")
+	if err := laptop.Add("n1", "hat"); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.Add("n1", "milk"); err != nil {
+		t.Fatal(err)
+	}
+	l := mustRead(t, laptop, "n1")
+	p := mustRead(t, phone, "n1")
+	if err := laptop.Set("n1", l, "milk"); err != nil { // remove hat
+		t.Fatal(err)
+	}
+	if err := phone.Write("n1", p, "gloves"); err != nil {
+		t.Fatal(err)
+	}
+	d := mustRead(t, laptop, "n1")
+	wantCart(t, d, 2, "gloves", "hat", "milk")
+	if len(d.Dots) != 2 || d.Dots[0] == d.Dots[1] {
+		t.Errorf("Dots = %v, want two distinct dots", d.Dots)
+	}
+}

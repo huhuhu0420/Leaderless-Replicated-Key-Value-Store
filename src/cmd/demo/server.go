@@ -14,33 +14,59 @@ import (
 //go:embed viewer.html
 var viewer []byte
 
+// The cluster setups the page can switch between.
+const (
+	modeScript = "script" // the demo script, sloppy quorum (R=1, W=2)
+	modeStrict = "strict" // the same script with strict quorums (R=2, W=2)
+	modeBasic  = "basic"  // N=3, R=2, W=2, strict; no script, for free play
+)
+
 // server drives one world from the browser. The simulation is single
 // threaded and every command runs to completion (a Shopper waits for its
 // reply, at most the client timeout), so one mutex around the world is all
 // the synchronization needed: requests simply take turns.
+//
+// Every input that adds steps is logged. Because the simulation is
+// deterministic, replaying a prefix of that log on a fresh cluster rebuilds
+// exactly the state of any earlier step; that is how the page goes back to
+// an earlier step and carries on from there (rewind).
 type server struct {
-	mu     sync.Mutex
-	seed   int64
-	strict bool
-	w      *world
-	text   bytes.Buffer // terminal output of the commands, e.g. help, where
-	next   int          // next script line for /step
+	mu   sync.Mutex
+	seed int64
+	mode string
+	w    *world
+	text bytes.Buffer // terminal output of the commands, e.g. help, where
+	next int          // next script line for /step
 	// off is set once a typed command changes the cluster: from then on the
 	// script's narration may not match what is on screen, until /rejoin.
 	off bool
+
+	base int     // steps recorded by reset itself (the devices)
+	log  []input // what produced every step after base, in order
+}
+
+// input is one request that added steps; end is the step count after it.
+type input struct {
+	step bool   // a script step (/step), else a typed command
+	line string // the typed command
+	end  int
 }
 
 func newServer(seed int64) *server {
 	s := &server{seed: seed}
-	s.reset(false)
+	s.reset(modeScript)
 	return s
 }
 
-// reset starts over on a fresh cluster with the script's two devices.
-func (s *server) reset(strict bool) {
-	s.strict = strict
+func (s *server) scripted() bool { return s.mode != modeBasic }
+func (s *server) strict() bool   { return s.mode != modeScript }
+
+// reset starts over on a fresh cluster in mode, with the script's two
+// devices. In basic mode the script is not available.
+func (s *server) reset(mode string) {
+	s.mode = mode
 	s.text.Reset()
-	s.w = setup(strict, s.seed, &s.text)
+	s.w = setup(s.strict(), s.seed, &s.text)
 	s.w.record = true
 	s.next = 0
 	s.off = false
@@ -48,31 +74,40 @@ func (s *server) reset(strict bool) {
 		s.w.exec(script[s.next])
 		s.next++
 	}
+	if !s.scripted() {
+		s.next = len(script)
+	}
+	s.base = len(s.w.frames)
+	s.log = nil
 	s.text.Reset()
 }
 
 // response is what every endpoint returns: the steps recorded by this
 // request, plus enough to redraw the whole page.
 type response struct {
-	Mode   string     `json:"mode"`   // "sloppy" or "strict"
-	Total  int        `json:"total"`  // steps recorded so far
-	Frames []Snapshot `json:"frames"` // new steps (all of them for /state)
-	Error  string     `json:"error,omitempty"`
-	Text   string     `json:"text,omitempty"` // terminal output, e.g. help
-	UpNext string     `json:"upNext"`         // what the next /step will do, "" at the end
-	Off    bool       `json:"offScript"`      // the cluster was changed outside the script
-	Scene  string     `json:"scene"`          // script progress, e.g. "2 / 6"
+	Mode     string     `json:"mode"`     // modeScript, modeStrict or modeBasic
+	Scripted bool       `json:"scripted"` // the mode has a script
+	Total    int        `json:"total"`    // steps recorded so far
+	Frames   []Snapshot `json:"frames"`   // new steps, or all of them if Replace
+	Replace  bool       `json:"replace"`  // Frames is the whole history (after a rewind)
+	Error    string     `json:"error,omitempty"`
+	Text     string     `json:"text,omitempty"` // terminal output, e.g. help
+	UpNext   string     `json:"upNext"`         // what the next /step will do, "" at the end
+	Off      bool       `json:"offScript"`      // the cluster was changed outside the script
+	Scene    string     `json:"scene"`          // script progress, e.g. "2 / 6"
 }
 
 func (s *server) reply(from int, err error) response {
 	r := response{
-		Mode:   map[bool]string{false: "sloppy", true: "strict"}[s.strict],
-		Total:  len(s.w.frames),
-		Frames: append([]Snapshot{}, s.w.frames[from:]...),
-		Text:   strings.TrimRight(s.text.String(), "\n"),
-		UpNext: s.upNext(),
-		Scene:  s.progress(),
-		Off:    s.off,
+		Mode:     s.mode,
+		Scripted: s.scripted(),
+		Total:    len(s.w.frames),
+		Frames:   append([]Snapshot{}, s.w.frames[from:]...),
+		Replace:  from == 0,
+		Text:     strings.TrimRight(s.text.String(), "\n"),
+		UpNext:   s.upNext(),
+		Scene:    s.progress(),
+		Off:      s.off,
 	}
 	if err != nil {
 		r.Error = err.Error()
@@ -82,13 +117,13 @@ func (s *server) reply(from int, err error) response {
 }
 
 // active returns line without its mode prefix, and whether it applies in
-// the current mode ("sloppy: ..." lines only in sloppy mode, and so on).
+// the current mode ("sloppy: ..." lines only with sloppy quorum, and so on).
 func (s *server) active(line string) (string, bool) {
 	if rest, ok := strings.CutPrefix(line, "sloppy:"); ok {
-		return strings.TrimSpace(rest), !s.strict
+		return strings.TrimSpace(rest), !s.strict()
 	}
 	if rest, ok := strings.CutPrefix(line, "strict:"); ok {
-		return strings.TrimSpace(rest), s.strict
+		return strings.TrimSpace(rest), s.strict()
 	}
 	return line, true
 }
@@ -119,7 +154,7 @@ func (s *server) upNext() string {
 		line, _ := s.active(script[i])
 		if t, ok := strings.CutPrefix(line, "scene "); ok {
 			num, title, _ := strings.Cut(t, " ")
-			return "scene " + num + " \u00b7 " + title
+			return "scene " + num + " · " + title
 		}
 		if t, ok := strings.CutPrefix(line, "say "); ok {
 			if len(t) > 60 {
@@ -150,6 +185,32 @@ func (s *server) progress() string {
 	return fmt.Sprintf("%d / %d", s.w.scene, total)
 }
 
+// rewind goes back to step at (0-based): it rebuilds the cluster and
+// replays the logged inputs up to that step, so everything after it is
+// dropped and the next input continues from there. It reports whether it
+// did anything. A step in the middle of an input that made several steps
+// (only the initial devices) rewinds to the start of that input.
+func (s *server) rewind(at int) bool {
+	if at < 0 || at >= len(s.w.frames)-1 {
+		return false // the latest step: nothing to drop
+	}
+	keep := 0
+	for keep < len(s.log) && s.log[keep].end <= at+1 {
+		keep++
+	}
+	inputs := s.log[:keep]
+	s.reset(s.mode)
+	for _, in := range inputs {
+		if in.step {
+			s.step()
+		} else {
+			s.exec(in.line)
+		}
+	}
+	s.text.Reset()
+	return true
+}
+
 // exec runs one typed command.
 func (s *server) exec(line string) response {
 	from := len(s.w.frames)
@@ -164,6 +225,9 @@ func (s *server) exec(line string) response {
 		snap.Command = strings.TrimSpace(line)
 		s.w.frames = append(s.w.frames, snap)
 	}
+	if len(s.w.frames) > from {
+		s.log = append(s.log, input{line: line, end: len(s.w.frames)})
+	}
 	return s.reply(from, err)
 }
 
@@ -174,6 +238,9 @@ func (s *server) exec(line string) response {
 // step, and the browser must not be left holding half of it.
 func (s *server) step() response {
 	from := len(s.w.frames)
+	if !s.scripted() {
+		return s.reply(from, fmt.Errorf("basic mode has no script; switch to the demo script to use Next"))
+	}
 	for s.next < len(script) && len(s.w.frames) == from {
 		if err := s.runLine(); err != nil {
 			return s.reply(from, err)
@@ -200,6 +267,7 @@ func (s *server) step() response {
 			}
 		}
 	}
+	s.log = append(s.log, input{step: true, end: len(s.w.frames)})
 	s.text.Reset() // the terminal rendering of script lines is not shown
 	return s.reply(from, nil)
 }
@@ -220,10 +288,10 @@ func (s *server) runLine() error {
 // narration fits again. The history becomes the script's own steps.
 func (s *server) rejoin() response {
 	pos := s.next
-	s.reset(s.strict)
+	s.reset(s.mode)
 	for s.next < pos {
-		if err := s.runLine(); err != nil {
-			return s.reply(0, err)
+		if r := s.step(); r.Error != "" {
+			return s.reply(0, fmt.Errorf("%s", r.Error))
 		}
 	}
 	s.text.Reset()
@@ -239,28 +307,56 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /state", s.locked(func(*http.Request) (response, error) {
 		return s.reply(0, nil), nil
 	}))
+	// /exec and /step take an optional "at": the step the page is showing.
+	// If it is not the latest, the steps after it are dropped first.
 	mux.HandleFunc("POST /exec", s.locked(func(r *http.Request) (response, error) {
-		var body struct{ Line string }
+		var body struct {
+			Line string
+			At   *int
+		}
 		if err := decode(r, &body); err != nil {
 			return response{}, err
 		}
-		return s.exec(body.Line), nil
+		return s.afterRewind(body.At, func() response { return s.exec(body.Line) }), nil
 	}))
-	mux.HandleFunc("POST /step", s.locked(func(*http.Request) (response, error) {
-		return s.step(), nil
+	mux.HandleFunc("POST /step", s.locked(func(r *http.Request) (response, error) {
+		var body struct{ At *int }
+		if err := decode(r, &body); err != nil {
+			return response{}, err
+		}
+		return s.afterRewind(body.At, s.step), nil
 	}))
 	mux.HandleFunc("POST /rejoin", s.locked(func(*http.Request) (response, error) {
 		return s.rejoin(), nil
 	}))
 	mux.HandleFunc("POST /reset", s.locked(func(r *http.Request) (response, error) {
-		var body struct{ Strict bool }
+		var body struct{ Mode string }
 		if err := decode(r, &body); err != nil {
 			return response{}, err
 		}
-		s.reset(body.Strict)
+		switch body.Mode {
+		case modeScript, modeStrict, modeBasic:
+		case "":
+			body.Mode = s.mode
+		default:
+			return response{}, fmt.Errorf("unknown mode %q", body.Mode)
+		}
+		s.reset(body.Mode)
 		return s.reply(0, nil), nil
 	}))
 	return mux
+}
+
+// afterRewind rewinds to *at if given and then runs do. After a rewind the
+// reply carries the whole history, since the page's later steps are gone.
+func (s *server) afterRewind(at *int, do func() response) response {
+	if at == nil || !s.rewind(*at) {
+		return do()
+	}
+	r := do()
+	full := s.reply(0, nil)
+	full.Error, full.Text = r.Error, r.Text
+	return full
 }
 
 // locked runs h with the world to itself and writes its JSON reply.

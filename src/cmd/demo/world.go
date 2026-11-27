@@ -179,7 +179,7 @@ func (w *world) run(cmd, args string, f []string) error {
 		if err != nil {
 			return err
 		}
-		w.result(d.shopper.Add(core.NodeID(f[1]), f[2]), "%s added %s via %s", f[0], f[2], f[1])
+		w.wrote(d, d.shopper.Add(core.NodeID(f[1]), f[2]), "%s added %s via %s", f[0], f[2], f[1])
 	case "read": // read <device> <node>
 		d, err := w.device(f, 2, "read <device> <node>")
 		if err != nil {
@@ -191,11 +191,18 @@ func (w *world) run(cmd, args string, f []string) error {
 			return nil
 		}
 		d.draft = &dr
-		w.outcome(true, fmt.Sprintf("%s read %s via %s (%d version(s))", f[0], items(dr.Cart), f[1], dr.Siblings))
+		msg := fmt.Sprintf("%s read %s via %s", f[0], items(dr.Cart), f[1])
 		note := ""
 		if dr.Siblings > 1 {
-			note = w.paint(fmt.Sprintf("   <- %d concurrent versions, merged by the cart", dr.Siblings), ansiYellow)
+			dots := make([]string, len(dr.Dots))
+			for i, dot := range dr.Dots {
+				dots[i] = dotText(dot)
+			}
+			conflict := fmt.Sprintf("%d concurrent versions %s, merged by the cart", dr.Siblings, strings.Join(dots, " "))
+			msg += " \u2014 " + conflict
+			note = w.paint("   <- "+conflict, ansiYellow)
 		}
+		w.outcome(true, msg)
 		fmt.Fprintf(w.out, "  %s %s read %s via %s%s\n", w.paint("ok", ansiGreen), f[0], items(dr.Cart), f[1], note)
 	case "write": // write <device> <node> [items...]
 		d, err := w.device(f, -2, "write <device> <node> [items...]")
@@ -209,7 +216,17 @@ func (w *world) run(cmd, args string, f []string) error {
 		if len(f) > 2 {
 			what = strings.Join(f[2:], ", ")
 		}
-		w.result(d.shopper.Write(core.NodeID(f[1]), *d.draft, f[2:]...), "%s wrote %s via %s", f[0], what, f[1])
+		w.wrote(d, d.shopper.Write(core.NodeID(f[1]), *d.draft, f[2:]...), "%s wrote %s via %s", f[0], what, f[1])
+	case "remove": // remove <device> <node> <item>
+		d, err := w.device(f, 3, "remove <device> <node> <item>")
+		if err != nil {
+			return err
+		}
+		if d.draft == nil {
+			return fmt.Errorf("%s has not read the cart yet", f[0])
+		}
+		keep := slices.DeleteFunc(d.draft.Cart.Items(), func(it string) bool { return it == f[2] })
+		w.wrote(d, d.shopper.Set(core.NodeID(f[1]), *d.draft, keep...), "%s removed %s via %s", f[0], f[2], f[1])
 	case "partition": // partition a,b,dev | c,d,dev2
 		groups, err := parseGroups(args)
 		if err != nil {
@@ -304,6 +321,17 @@ func (w *world) result(err error, format string, a ...any) {
 	fmt.Fprintf(w.out, "  %s %s\n", w.paint("ok", ansiGreen), msg)
 }
 
+// wrote is result for a write: on success it also says which replica
+// coordinated it and the version (dot) it assigned.
+func (w *world) wrote(d *device, err error, format string, a ...any) {
+	if err == nil {
+		dot := d.shopper.LastDot()
+		format += " \u2014 coordinated by %s, dot %s"
+		a = append(a, dot.Node, dotText(dot))
+	}
+	w.result(err, format, a...)
+}
+
 // outcome remembers how the step went, for its recorded frame.
 func (w *world) outcome(ok bool, msg string) {
 	w.lastOK, w.lastResult = &ok, msg
@@ -372,6 +400,7 @@ const helpText = `commands:
   add <device> <node> <item>    read the cart and add item, through node
   read <device> <node>          read and merge the cart; kept for write
   write <device> <node> [items] write the last read cart plus items
+  remove <device> <node> <item> write the last read cart without item
   partition a,b,dev | c,d,dev2  split the network (list the devices too)
   heal                          remove the partition
   crash <node> | restart <node>

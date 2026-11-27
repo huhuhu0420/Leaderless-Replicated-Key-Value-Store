@@ -35,6 +35,8 @@ type Shopper struct {
 	user   string
 	client *client.Client
 	net    Runner
+
+	lastDot core.Dot // version assigned to the last successful write
 }
 
 // Draft is a cart that has been read but not yet written back: the merged
@@ -42,7 +44,8 @@ type Shopper struct {
 // supersedes exactly the versions that Get saw, and nothing written after it.
 type Draft struct {
 	Cart     Cart
-	Siblings int // versions the Get returned; more than 1 means a conflict
+	Siblings int        // versions the Get returned; more than 1 means a conflict
+	Dots     []core.Dot // the dot of each of those versions
 	ctx      core.VClock
 }
 
@@ -77,11 +80,15 @@ func (s *Shopper) Read(node core.NodeID) (Draft, error) {
 	if err != nil {
 		return Draft{}, fmt.Errorf("read: %w", err)
 	}
-	return Draft{
+	d := Draft{
 		Cart:     cart,
 		Siblings: len(res.Siblings),
 		ctx:      res.Ctx,
-	}, nil
+	}
+	for _, sib := range res.Siblings {
+		d.Dots = append(d.Dots, sib.Dot)
+	}
+	return d, nil
 }
 
 // Write puts d's cart plus items through node, with d's context. With no
@@ -99,6 +106,26 @@ func (s *Shopper) Write(node core.NodeID, d Draft, items ...string) error {
 	}
 	return nil
 }
+
+// Set writes a cart holding exactly items through node, with d's context:
+// what a "remove" button would have to do, since Cart itself is add-only.
+// It exists to show why: if another device wrote concurrently from an older
+// read that still had the item, the two versions become siblings, and their
+// union brings the removed item back.
+func (s *Shopper) Set(node core.NodeID, d Draft, items ...string) error {
+	var cart Cart
+	for _, item := range items {
+		cart = cart.Add(item)
+	}
+	if err := s.put(node, cart.Encode(), d.ctx); err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
+	return nil
+}
+
+// LastDot is the version the coordinator assigned to this shopper's last
+// successful write. Its Node is the replica that coordinated it.
+func (s *Shopper) LastDot() core.Dot { return s.lastDot }
 
 // Add is Read followed at once by Write: the usual "add to cart" button.
 // Because nothing can happen in between, it never creates a conflict on its
@@ -151,6 +178,9 @@ func (s *Shopper) put(node core.NodeID, value []byte, ctx core.VClock) error {
 			return fmt.Errorf("%w: no callback after %v", ErrUnknown, maxWait)
 		}
 		s.net.RunFor(step)
+	}
+	if res.Outcome == core.OK {
+		s.lastDot = res.Dot
 	}
 	return outcomeErr(res.Outcome, res.Err)
 }

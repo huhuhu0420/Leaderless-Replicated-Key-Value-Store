@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -26,18 +27,25 @@ type Snapshot struct {
 // NodeView is one node: whether it runs, whether it is a replica of the
 // first cart, its copy of every cart, and the hints it holds for others.
 type NodeView struct {
-	ID      string                `json:"id"`
-	Up      bool                  `json:"up"`
-	Replica bool                  `json:"replica"`
-	Carts   map[string][][]string `json:"carts"` // cart key -> one item list per sibling
-	Hints   []HintView            `json:"hints,omitempty"`
+	ID      string               `json:"id"`
+	Up      bool                 `json:"up"`
+	Replica bool                 `json:"replica"`
+	Carts   map[string][]Version `json:"carts"` // cart key -> its siblings
+	Hints   []HintView           `json:"hints,omitempty"`
 }
 
 // HintView is a write a node keeps as a stand-in for replica For.
 type HintView struct {
-	For      string     `json:"for"`
-	Cart     string     `json:"cart"`
-	Versions [][]string `json:"versions"`
+	For      string    `json:"for"`
+	Cart     string    `json:"cart"`
+	Versions []Version `json:"versions"`
+}
+
+// Version is one sibling: the dot the coordinator gave it, e.g. "(n5,3)",
+// and its items.
+type Version struct {
+	Dot   string   `json:"dot"`
+	Items []string `json:"items"`
 }
 
 // snapshot reads every node's storage directly, bypassing the network, so a
@@ -65,7 +73,7 @@ func (w *world) snapshot() Snapshot {
 			ID:      string(id),
 			Up:      w.c.Up(id),
 			Replica: slices.Contains(reps, id),
-			Carts:   map[string][][]string{},
+			Carts:   map[string][]Version{},
 		}
 		for _, u := range w.users {
 			obj, _ := w.c.Stored(id, demo.Key(u))
@@ -81,17 +89,18 @@ func (w *world) snapshot() Snapshot {
 	return s
 }
 
-// versions decodes every sibling of obj into its sorted item list. A value
-// that is not a cart shows as ["?"].
-func versions(obj core.Object) [][]string {
-	out := [][]string{}
+// versions decodes every sibling of obj into its dot and sorted items. A
+// value that is not a cart shows as ["?"].
+func versions(obj core.Object) []Version {
+	out := []Version{}
 	for _, sib := range obj.Siblings {
-		c, err := demo.Decode(sib.Value)
-		if err != nil {
-			out = append(out, []string{"?"})
-			continue
+		v := Version{Dot: dotText(sib.Dot), Items: []string{"?"}}
+		if c, err := demo.Decode(sib.Value); err == nil {
+			v.Items = c.Items()
 		}
-		out = append(out, c.Items())
+		out = append(out, v)
 	}
 	return out
 }
+
+func dotText(d core.Dot) string { return fmt.Sprintf("(%s,%d)", d.Node, d.Counter) }

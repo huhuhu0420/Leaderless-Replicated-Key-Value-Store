@@ -116,13 +116,13 @@ func (w *world) changed(key, cell string) bool {
 }
 
 // versionsText renders a cart's versions as "[a b] | [a c]", or "-".
-func versionsText(vs [][]string) string {
+func versionsText(vs []Version) string {
 	if len(vs) == 0 {
 		return "-"
 	}
 	parts := make([]string, len(vs))
 	for i, v := range vs {
-		parts[i] = "[" + strings.Join(v, " ") + "]"
+		parts[i] = "[" + strings.Join(v.Items, " ") + "]"
 	}
 	return strings.Join(parts, " | ")
 }
