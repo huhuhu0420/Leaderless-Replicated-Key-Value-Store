@@ -178,6 +178,22 @@ func (c *Cluster) Stored(id core.NodeID, key string) (core.Object, bool) {
 	return c.storages[id].Get(key)
 }
 
+// Up reports whether id is running (not crashed).
+func (c *Cluster) Up(id core.NodeID) bool { return c.nodes[id] != nil }
+
+// Hints returns every hint id holds as a stand-in, keyed by the hint key
+// ("<replica>/<key>"), bypassing the network. For inspection (the demo's
+// state view). It works for a crashed node too.
+func (c *Cluster) Hints(id core.NodeID) map[string]core.Object {
+	out := map[string]core.Object{}
+	for _, k := range c.hints[id].Keys("") {
+		if obj, ok := c.hints[id].Get(k); ok {
+			out[k] = obj
+		}
+	}
+	return out
+}
+
 // Replicas returns the N nodes responsible for key.
 func (c *Cluster) Replicas(key string) []core.NodeID {
 	return c.ring.PreferenceList(key, c.Cfg.N)
