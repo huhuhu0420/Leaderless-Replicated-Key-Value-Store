@@ -18,6 +18,7 @@ type Snapshot struct {
 	OK         *bool      `json:"ok,omitempty"`        // outcome of add/read/write, if any
 	Result     string     `json:"result,omitempty"`    // its message
 	Narration  []string   `json:"narration,omitempty"` // say lines of this step
+	Event      string     `json:"event,omitempty"`     // e.g. a failpoint that crashed a node
 	Time       string     `json:"time"`                // virtual time
 	Groups     [][]string `json:"groups,omitempty"`    // partition, nil when connected
 	Devices    []string   `json:"devices"`
@@ -29,6 +30,7 @@ type Snapshot struct {
 type NodeView struct {
 	ID      string               `json:"id"`
 	Up      bool                 `json:"up"`
+	Armed   string               `json:"armed,omitempty"` // failpoint it will crash at
 	Replica bool                 `json:"replica"`
 	Carts   map[string][]Version `json:"carts"` // cart key -> its siblings
 	Hints   []HintView           `json:"hints,omitempty"`
@@ -73,6 +75,7 @@ func (w *world) snapshot() Snapshot {
 			ID:      string(id),
 			Up:      w.c.Up(id),
 			Replica: slices.Contains(reps, id),
+			Armed:   w.armed[id],
 			Carts:   map[string][]Version{},
 		}
 		for _, u := range w.users {

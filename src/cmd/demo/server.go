@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+
+	"dynamo/core"
 )
 
 //go:embed viewer.html
@@ -34,6 +36,7 @@ type server struct {
 	mu   sync.Mutex
 	seed int64
 	mode string
+	cfg  core.Config // basic mode's settings
 	w    *world
 	text bytes.Buffer // terminal output of the commands, e.g. help, where
 	next int          // next script line for /step
@@ -53,7 +56,7 @@ type input struct {
 }
 
 func newServer(seed int64) *server {
-	s := &server{seed: seed}
+	s := &server{seed: seed, cfg: basicConfig()}
 	s.reset(modeScript)
 	return s
 }
@@ -66,7 +69,11 @@ func (s *server) strict() bool   { return s.mode != modeScript }
 func (s *server) reset(mode string) {
 	s.mode = mode
 	s.text.Reset()
-	s.w = setup(s.strict(), s.seed, &s.text)
+	if s.scripted() {
+		s.w = setup(s.strict(), s.seed, &s.text)
+	} else {
+		s.w = setupConfig(s.cfg, s.seed, &s.text)
+	}
 	s.w.record = true
 	s.next = 0
 	s.off = false
@@ -95,6 +102,15 @@ type response struct {
 	UpNext   string     `json:"upNext"`         // what the next /step will do, "" at the end
 	Off      bool       `json:"offScript"`      // the cluster was changed outside the script
 	Scene    string     `json:"scene"`          // script progress, e.g. "2 / 6"
+	Config   settings   `json:"config"`         // the cluster's settings
+}
+
+// settings is the part of the configuration the page shows and can change.
+type settings struct {
+	N, R, W int
+	Sloppy  bool
+	Repair  bool // read repair on
+	Seed    int64
 }
 
 func (s *server) reply(from int, err error) response {
@@ -108,6 +124,10 @@ func (s *server) reply(from int, err error) response {
 		UpNext:   s.upNext(),
 		Scene:    s.progress(),
 		Off:      s.off,
+		Config: settings{
+			N: s.w.c.Cfg.N, R: s.w.c.Cfg.R, W: s.w.c.Cfg.W,
+			Sloppy: s.w.c.Cfg.Sloppy, Repair: !s.w.c.Cfg.NoReadRepair, Seed: s.seed,
+		},
 	}
 	if err != nil {
 		r.Error = err.Error()
@@ -227,8 +247,18 @@ func (s *server) exec(line string) response {
 	}
 	if len(s.w.frames) > from {
 		s.log = append(s.log, input{line: line, end: len(s.w.frames)})
+		if !isTextCommand(line) {
+			s.text.Reset() // the step itself shows the outcome
+		}
 	}
 	return s.reply(from, err)
+}
+
+// isTextCommand reports whether line is a command whose answer is text
+// (help, where, show) rather than a change to the cluster.
+func isTextCommand(line string) bool {
+	cmd, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+	return cmd == "help" || cmd == "where" || cmd == "show"
 }
 
 // step runs the script until it has recorded exactly one more step, so
@@ -329,8 +359,15 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /rejoin", s.locked(func(*http.Request) (response, error) {
 		return s.rejoin(), nil
 	}))
+	// /reset starts over in a mode. For basic mode it also takes settings;
+	// any left out keep their current value. Invalid settings change nothing.
 	mux.HandleFunc("POST /reset", s.locked(func(r *http.Request) (response, error) {
-		var body struct{ Mode string }
+		var body struct {
+			Mode           string
+			N, R, W        *int
+			Sloppy, Repair *bool
+			Seed           *int64
+		}
 		if err := decode(r, &body); err != nil {
 			return response{}, err
 		}
@@ -341,6 +378,28 @@ func (s *server) handler() http.Handler {
 		default:
 			return response{}, fmt.Errorf("unknown mode %q", body.Mode)
 		}
+		cfg, seed := s.cfg, s.seed
+		for _, f := range []struct {
+			dst *int
+			src *int
+		}{{&cfg.N, body.N}, {&cfg.R, body.R}, {&cfg.W, body.W}} {
+			if f.src != nil {
+				*f.dst = *f.src
+			}
+		}
+		if body.Sloppy != nil {
+			cfg.Sloppy = *body.Sloppy
+		}
+		if body.Repair != nil {
+			cfg.NoReadRepair = !*body.Repair
+		}
+		if body.Seed != nil {
+			seed = *body.Seed
+		}
+		if err := cfg.Validate(); err != nil {
+			return s.reply(len(s.w.frames), fmt.Errorf("settings not applied: %w", err)), nil
+		}
+		s.cfg, s.seed = cfg, seed
 		s.reset(body.Mode)
 		return s.reply(0, nil), nil
 	}))

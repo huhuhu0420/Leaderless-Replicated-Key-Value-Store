@@ -64,21 +64,36 @@ func main() {
 	}
 }
 
-// setup builds the cluster: five nodes, N = 3. The default quorums let both
-// sides of the scripted partition read and write; -strict shows the side
-// with a single replica becoming unavailable.
-func setup(strict bool, seed int64, out io.Writer) *world {
-	cfg := core.Config{
-		Nodes:   []core.NodeID{"n1", "n2", "n3", "n4", "n5"},
-		N:       3,
-		R:       1,
-		W:       2,
-		Timeout: 100 * time.Millisecond,
-		Sloppy:  true,
-	}
+// demoConfig is the script's cluster: five nodes, N = 3. The default quorums
+// let both sides of the scripted partition read and write; strict shows the
+// side with a single replica becoming unavailable.
+func demoConfig(strict bool) core.Config {
+	cfg := basicConfig()
+	cfg.R, cfg.Sloppy = 1, true
 	if strict {
 		cfg.R, cfg.Sloppy = 2, false
 	}
+	return cfg
+}
+
+// basicConfig is the starting point for free play: five nodes, N = 3,
+// R = W = 2, strict quorum, read repair on.
+func basicConfig() core.Config {
+	return core.Config{
+		Nodes:   []core.NodeID{"n1", "n2", "n3", "n4", "n5"},
+		N:       3,
+		R:       2,
+		W:       2,
+		Timeout: 100 * time.Millisecond,
+	}
+}
+
+func setup(strict bool, seed int64, out io.Writer) *world {
+	return setupConfig(demoConfig(strict), seed, out)
+}
+
+// setupConfig builds a cluster with cfg, which must be valid.
+func setupConfig(cfg core.Config, seed int64, out io.Writer) *world {
 	faults := simnet.Faults{MinDelay: time.Millisecond, MaxDelay: 10 * time.Millisecond}
 	c := harness.NewCluster(cfg, seed)
 	c.Net.SetFaults(faults)

@@ -54,6 +54,7 @@ h1 { font-size: 20px; margin: 0; font-weight: 650; }
   margin-right: 6px; vertical-align: 1px; }
 .badge.ok { background: var(--ok); color: #fff; }
 .badge.bad { background: var(--bad); color: #fff; }
+.badge.unknown { background: var(--warn); color: #fff; }
 .meta { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--muted); margin-top: 10px; }
 svg { width: 100%; height: auto; display: block; }
 .net-label { font-size: 13px; color: var(--muted); text-align: center; margin-top: 4px; }
@@ -121,6 +122,14 @@ button:disabled { opacity: .5; cursor: default; }
   background: var(--panel); color: var(--fg); }
 .shop input { width: 9em; }
 .shop button[data-op=add] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.actions.second { margin-top: 10px; }
+.lbl { font-size: 13px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
+#fpNth, #cN, #cR, #cW { width: 3.6em; }
+.shop input[type=checkbox] { width: auto; padding: 0; margin: 0 2px 0 6px; }
+#cSeed { width: 5em; }
+#fpName { max-width: 23em; }
+.event { margin-top: 6px; color: var(--bad); font-weight: 600; font-size: 15px; }
+.tag.armed { border-color: var(--warn); color: var(--warn); }
 .cmdline { display: flex; align-items: center; gap: 8px; margin-top: 12px; background: var(--chip);
   border-radius: 8px; padding: 4px 10px; }
 .cmdline .prompt { color: var(--muted); font-family: ui-monospace, Menlo, Consolas, monospace; }
@@ -173,6 +182,7 @@ body.busy { cursor: progress; }
         <button type="button" data-op="read">Read</button>
         <button type="button" data-op="write">Write</button>
         <button type="button" data-op="remove" title="Write the last read cart without the item">Remove</button>
+        <button type="button" data-op="blind" title="Write [item] with no context: a new sibling next to what is stored">Blind</button>
       </form>
       <div class="quick">
         <button type="button" data-line="partition $r0,$r1,alice-laptop | $r2,$o0,$o1,alice-phone">Partition</button>
@@ -181,6 +191,33 @@ body.busy { cursor: progress; }
         <button type="button" data-line="drop 0.2">Drop 20%</button>
         <button type="button" data-line="drop 0">Drop 0%</button>
       </div>
+    </div>
+    <div class="actions second">
+      <form id="fp" class="shop" title="Crash a node the nth time it reaches a failpoint">
+        <span class="lbl">Crash</span>
+        <select id="fpNode" aria-label="Node"></select>
+        <span class="lbl">at</span>
+        <select id="fpName" aria-label="Failpoint">
+          <option value="coord.after_local_persist">coord.after_local_persist &mdash; stored locally, nothing sent</option>
+          <option value="coord.after_ack">coord.after_ack &mdash; per ack (hit 1 = own write)</option>
+          <option value="coord.before_reply">coord.before_reply &mdash; W acks, client not answered</option>
+          <option value="replica.before_ack">replica.before_ack &mdash; stored, not acked</option>
+          <option value="storage.mid_record">storage.mid_record &mdash; half a log record (torn tail)</option>
+          <option value="storage.before_fsync">storage.before_fsync &mdash; written, not fsynced</option>
+        </select>
+        <span class="lbl">hit</span>
+        <input id="fpNth" type="number" min="1" value="1" aria-label="Hit number">
+        <button type="submit">Arm</button>
+      </form>
+      <form id="settings" class="shop" hidden title="Basic mode settings: applying starts over">
+        <label class="lbl">N <input id="cN" type="number" min="1" max="5"></label>
+        <label class="lbl">R <input id="cR" type="number" min="1" max="5"></label>
+        <label class="lbl">W <input id="cW" type="number" min="1" max="5"></label>
+        <label class="lbl"><input id="cSloppy" type="checkbox"> sloppy</label>
+        <label class="lbl"><input id="cRepair" type="checkbox"> read repair</label>
+        <label class="lbl">seed <input id="cSeed" type="number"></label>
+        <button type="submit">Apply</button>
+      </form>
     </div>
     <form id="cmdForm" class="cmdline">
       <span class="prompt">&gt;</span>
@@ -285,6 +322,7 @@ function drawNetwork(f) {
     if (n.replica) svg.append(sv("text", { x: x + 20, y: y - 18, "font-size": 15, fill: "var(--accent)" }, "★"));
     if (!n.up) svg.append(sv("text", { x, y: y + 44, "text-anchor": "middle", "font-size": 12,
       "font-weight": 700, fill: "var(--bad)" }, "DOWN"));
+    if (n.armed) svg.append(sv("text", { x: x - 30, y: y - 18, "font-size": 15, fill: "var(--warn)" }, "\u2691"));
     const hints = (n.hints || []).length;
     if (hints) svg.append(sv("text", { x, y: y + (n.up ? 44 : 58), "text-anchor": "middle", "font-size": 12,
       fill: "var(--warn)" }, hints === 1 ? "1 hint" : hints + " hints"));
@@ -347,6 +385,7 @@ function drawNodes(f, prev) {
     const h = el("h3", {}, n.id);
     if (n.replica) h.append(el("span", { class: "tag replica" }, "★ replica"));
     if (!n.up) h.append(el("span", { class: "tag downtag" }, "DOWN"));
+    if (n.armed) h.append(el("span", { class: "tag armed", title: "will crash at this failpoint" }, "\u2691 " + n.armed));
     const g = groupOf(f, n.id);
     if (g >= 0) h.append(el("span", { class: "tag", style: "color:" + (g === 0 ? "var(--sideA)" : "var(--sideB)") },
       g === 0 ? "side A" : "side B"));
@@ -380,8 +419,13 @@ function render(flash) {
   const res = $("result");
   res.replaceChildren();
   if (f.ok !== undefined) {
-    res.append(el("span", { class: "badge " + (f.ok ? "ok" : "bad") }, f.ok ? "OK" : "FAILED"), f.result || "");
+    // Unknown (no reply before the client's timeout) is not Failed: the
+    // write may have been stored anyway (property 2c).
+    const unknown = !f.ok && /outcome unknown/.test(f.result || "");
+    res.append(el("span", { class: "badge " + (f.ok ? "ok" : unknown ? "unknown" : "bad") },
+      f.ok ? "OK" : unknown ? "UNKNOWN" : "FAILED"), f.result || "");
   }
+  if (f.event) res.append(el("div", { class: "event" }, "\u26a1 " + f.event));
   $("counter").textContent = "step " + (idx + 1) + " / " + fs.length + (idx < fs.length - 1 ? "  (history)" : "");
   $("dockStep").textContent = (idx + 1) + " / " + fs.length;
   showUpNext();
@@ -434,7 +478,7 @@ function go(i, flash) {
 
 // Device and node pickers follow the latest state, keeping the choice.
 function fillSelects(f) {
-  for (const [id, opts] of [["dev", f.devices], ["node", f.nodes.map(n => n.id)]]) {
+  for (const [id, opts] of [["dev", f.devices], ["node", f.nodes.map(n => n.id)], ["fpNode", f.nodes.map(n => n.id)]]) {
     const sel = $(id), keep = sel.value;
     if ([...sel.options].map(o => o.value).join() === opts.join()) continue;
     sel.replaceChildren(...opts.map(o => el("option", { value: o }, o)));
@@ -454,7 +498,16 @@ function apply(r, flash) {
   const prev = all.length;
   if (r.replace) all = [];
   all = all.concat(r.frames || []);
-  $("mode").textContent = modeLabel[r.mode] || r.mode;
+  const c = r.config || {};
+  $("mode").textContent = r.mode === "basic"
+    ? "basic \u00b7 N=" + c.N + " R=" + c.R + " W=" + c.W + " \u00b7 " + (c.Sloppy ? "sloppy" : "strict") +
+      (c.Repair ? "" : " \u00b7 no read repair") + (c.Seed !== 1 ? " \u00b7 seed " + c.Seed : "")
+    : modeLabel[r.mode] || r.mode;
+  $("settings").hidden = r.mode !== "basic";
+  if (r.replace && r.mode === "basic") {
+    $("cN").value = c.N; $("cR").value = c.R; $("cW").value = c.W;
+    $("cSloppy").checked = c.Sloppy; $("cRepair").checked = c.Repair; $("cSeed").value = c.Seed;
+  }
   $("mode").className = "mode " + r.mode;
   for (const b of document.querySelectorAll("#modes button")) b.setAttribute("aria-pressed", String(b.dataset.mode === r.mode));
   scripted = r.scripted !== false;
@@ -515,11 +568,20 @@ $("cmdInput").addEventListener("keydown", e => {
 
 function shop(op) {
   const dev = $("dev").value, node = $("node").value, item = $("item").value.trim().replace(/\s+/g, "_");
-  if ((op === "add" || op === "remove") && !item) { $("item").focus(); return; }
+  if ((op === "add" || op === "remove" || op === "blind") && !item) { $("item").focus(); return; }
   run(op + " " + dev + " " + node + (op === "read" || !item ? "" : " " + item));
   if (op !== "read") $("item").value = "";
 }
 $("shop").addEventListener("submit", e => { e.preventDefault(); shop("add"); });
+$("fp").addEventListener("submit", e => {
+  e.preventDefault();
+  run("crashat " + $("fpNode").value + " " + $("fpName").value + " " + Math.max(1, +$("fpNth").value || 1));
+});
+$("settings").addEventListener("submit", e => {
+  e.preventDefault();
+  send("/reset", { mode: "basic", n: +$("cN").value, r: +$("cR").value, w: +$("cW").value,
+    sloppy: $("cSloppy").checked, repair: $("cRepair").checked, seed: +$("cSeed").value });
+});
 for (const b of $("shop").querySelectorAll("button[type=button]")) b.addEventListener("click", () => shop(b.dataset.op));
 for (const b of document.querySelectorAll(".quick button")) b.addEventListener("click", () => run(b.dataset.line));
 

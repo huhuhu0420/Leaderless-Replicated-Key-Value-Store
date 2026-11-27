@@ -45,6 +45,8 @@ type world struct {
 	frames     []Snapshot
 	lastOK     *bool // outcome of the step being run, for its frame
 	lastResult string
+
+	armed map[core.NodeID]string // node -> failpoint it will crash at (crashat)
 }
 
 type device struct {
@@ -126,14 +128,32 @@ func (w *world) exec(line string) error {
 	if err := w.run(cmd, args, f); err != nil {
 		return err
 	}
+	event := w.firedFailpoints()
 	// show, help and where change nothing, and the replay always shows the
 	// state, so they are not steps of their own.
 	if w.record && cmd != "show" && cmd != "help" && cmd != "where" {
 		s := w.snapshot()
-		s.Command, s.OK, s.Result = line, w.lastOK, w.lastResult
+		s.Command, s.OK, s.Result, s.Event = line, w.lastOK, w.lastResult, event
 		w.frames = append(w.frames, s)
 	}
 	return nil
+}
+
+// firedFailpoints reports, and forgets, every armed failpoint whose node is
+// now down: the crash happened during the command just run.
+func (w *world) firedFailpoints() string {
+	var fired []string
+	for _, id := range w.c.Cfg.Nodes {
+		if fp, ok := w.armed[id]; ok && !w.c.Up(id) {
+			fired = append(fired, fmt.Sprintf("%s crashed at failpoint %s", id, fp))
+			delete(w.armed, id)
+		}
+	}
+	msg := strings.Join(fired, "; ")
+	if msg != "" {
+		fmt.Fprintf(w.out, "  %s %s\n", w.paint("CRASH", ansiRed+ansiBold), msg)
+	}
+	return msg
 }
 
 // recordSay adds narration to the replay. Consecutive say lines form one
@@ -217,6 +237,46 @@ func (w *world) run(cmd, args string, f []string) error {
 			what = strings.Join(f[2:], ", ")
 		}
 		w.wrote(d, d.shopper.Write(core.NodeID(f[1]), *d.draft, f[2:]...), "%s wrote %s via %s", f[0], what, f[1])
+	case "blind": // blind <device> <node> <item>
+		d, err := w.device(f, 3, "blind <device> <node> <item>")
+		if err != nil {
+			return err
+		}
+		// No context: concurrent with every stored version, so it is kept
+		// as a new sibling next to them.
+		w.wrote(d, d.shopper.Set(core.NodeID(f[1]), demo.Draft{}, f[2]), "%s wrote [%s] blind (no context) via %s", f[0], f[2], f[1])
+	case "crashat": // crashat <node> <failpoint> [nth]
+		if len(f) < 2 || len(f) > 3 {
+			return fmt.Errorf("usage: crashat <node> <failpoint> [nth]  (failpoints: %s)", strings.Join(failpointNames(), ", "))
+		}
+		id := core.NodeID(f[0])
+		if !slices.Contains(w.c.Cfg.Nodes, id) {
+			return fmt.Errorf("unknown node %q", f[0])
+		}
+		if !w.c.Up(id) {
+			return fmt.Errorf("%s is down; restart it first", id)
+		}
+		if !slices.Contains(failpointNames(), f[1]) {
+			return fmt.Errorf("unknown failpoint %q (one of: %s)", f[1], strings.Join(failpointNames(), ", "))
+		}
+		nth := 1
+		if len(f) == 3 {
+			n, err := strconv.Atoi(f[2])
+			if err != nil || n < 1 {
+				return fmt.Errorf("nth must be a number >= 1")
+			}
+			nth = n
+		}
+		if _, ok := w.armed[id]; ok {
+			return fmt.Errorf("%s already has a failpoint armed", id)
+		}
+		w.c.CrashAt(id, f[1], nth)
+		if w.armed == nil {
+			w.armed = map[core.NodeID]string{}
+		}
+		w.armed[id] = fmt.Sprintf("%s (hit %d)", f[1], nth)
+		w.outcome(true, fmt.Sprintf("%s will crash at %s, hit %d from now", id, f[1], nth))
+		fmt.Fprintf(w.out, "  %s %s\n", w.paint("armed", ansiYellow), w.lastResult)
 	case "remove": // remove <device> <node> <item>
 		d, err := w.device(f, 3, "remove <device> <node> <item>")
 		if err != nil {
@@ -392,6 +452,14 @@ func parseGroups(s string) ([][]core.NodeID, error) {
 	return groups, nil
 }
 
+// failpointNames lists the failpoints crashat accepts.
+func failpointNames() []string {
+	return []string{
+		core.FPCoordAfterLocalPersist, core.FPCoordAfterAck, core.FPCoordBeforeReply,
+		core.FPReplicaBeforeAck, core.FPStorageMidRecord, core.FPStorageBeforeFsync,
+	}
+}
+
 func items(c demo.Cart) string { return "[" + strings.Join(c.Items(), " ") + "]" }
 
 const helpText = `commands:
@@ -401,6 +469,14 @@ const helpText = `commands:
   read <device> <node>          read and merge the cart; kept for write
   write <device> <node> [items] write the last read cart plus items
   remove <device> <node> <item> write the last read cart without item
+  blind <device> <node> <item>  write [item] with no context: a new sibling
+  crashat <node> <fp> [nth]     crash node the nth time it reaches failpoint fp:
+      coord.after_local_persist   coordinator stored the write, sent nothing yet
+      coord.after_ack             per ack counted; hit 1 is its own write
+      coord.before_reply          W acks counted, client not answered yet
+      replica.before_ack          replica stored a StoreReq, not acked yet
+      storage.mid_record          half a log record written (torn tail)
+      storage.before_fsync        record written, not fsynced
   partition a,b,dev | c,d,dev2  split the network (list the devices too)
   heal                          remove the partition
   crash <node> | restart <node>
