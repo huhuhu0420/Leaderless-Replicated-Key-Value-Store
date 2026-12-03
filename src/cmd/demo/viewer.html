@@ -92,6 +92,9 @@ svg { width: 100%; height: auto; display: block; }
 .dock .help { margin-top: 2px; margin-bottom: 0; height: 1.5em; }
 .upnext { margin-top: 8px; margin-bottom: 0; height: 1.5em; font-size: 14px; }
 .upnext .k { color: var(--muted); }
+.upnext .where { font-weight: 600; font-variant-numeric: tabular-nums; }
+.upnext .hist { margin-left: 8px; font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 1px 6px;
+  border-radius: 5px; background: var(--warn); color: #fff; vertical-align: 1px; }
 .upnext code { font: 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .dock .step { font-size: 13px; color: var(--muted); white-space: nowrap; width: 6.5em; flex: none;
   text-align: right; font-variant-numeric: tabular-nums; }
@@ -121,6 +124,7 @@ button:disabled { opacity: .5; cursor: default; }
   font: inherit; font-size: 14px; padding: 6px 9px; border-radius: 7px; border: 1px solid var(--line);
   background: var(--panel); color: var(--fg); }
 .shop input { width: 9em; }
+.shop button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .shop button[data-op=add] { background: var(--accent); border-color: var(--accent); color: #fff; }
 .actions.second { margin-top: 10px; }
 .lbl { font-size: 13px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
@@ -149,8 +153,8 @@ body.busy { cursor: progress; }
     <h1>Dynamo shopping-cart demo</h1>
     <span class="mode" id="mode"></span>
     <div class="seg" id="modes" role="group" aria-label="Setup (starts over)">
-      <button type="button" data-mode="script" title="The demo script, sloppy quorum (R=1, W=2)">Demo script</button>
-      <button type="button" data-mode="strict" title="The same script with strict quorums (R=2, W=2)">Script &middot; strict</button>
+      <button type="button" data-mode="script" title="The demo script with sloppy quorum (R=1, W=2): both sides of a partition accept writes">Script &middot; sloppy</button>
+      <button type="button" data-mode="strict" title="The same script with strict quorums (R=2, W=2): the side with one replica refuses">Script &middot; strict</button>
       <button type="button" data-mode="basic" title="N=3, R=2, W=2, strict quorum, no script: build any scenario">Basic</button>
     </div>
     <button type="button" class="rejoin" id="rejoin" hidden
@@ -216,7 +220,8 @@ body.busy { cursor: progress; }
         <label class="lbl"><input id="cSloppy" type="checkbox"> sloppy</label>
         <label class="lbl"><input id="cRepair" type="checkbox"> read repair</label>
         <label class="lbl">seed <input id="cSeed" type="number"></label>
-        <button type="submit">Apply</button>
+        <button type="button" id="cDefaults" title="Put the default settings in the form (Apply to use them)">Defaults</button>
+        <button type="submit" id="cApply" title="Rebuild the cluster with these settings (starts over)">Apply</button>
       </form>
     </div>
     <form id="cmdForm" class="cmdline">
@@ -440,7 +445,7 @@ function render(flash) {
 
 // Next: while looking back through history it moves the view forward one
 // step; at the latest step it plays the next step of the script.
-let upNext = "", sceneProgress = "", offScript = false, scripted = true;
+let upNext = "", sceneProgress = "", offScript = false, scripted = true, scenes = 0;
 function next() {
   if (idx < frames().length - 1) go(idx + 1, true);
   else if (upNext) send("/step");
@@ -450,25 +455,46 @@ function next() {
 // server drops the steps after it and acts from there.
 function at() { return idx < frames().length - 1 ? idx : undefined; }
 
+// describe says in a few words what a recorded step does, the way the
+// server's upNext describes the next step of the script.
+function describe(f) {
+  if (f.command) return f.command;
+  if (f.narration) {
+    const t = f.narration.join(" ");
+    return "narration: " + (t.length > 60 ? t.slice(0, 57) + "..." : t);
+  }
+  return f.scene ? "scene " + f.scene + " \u00b7 " + f.sceneTitle : "setup";
+}
+
+// The bar shows the same things at the latest step and in history: where
+// we are (scene, step) and what Next will show. Only the source of "next"
+// differs: the next recorded step, or the next step of the script.
 function showUpNext() {
-  const p = $("upNext"), atEnd = idx === frames().length - 1;
+  const fs = frames(), f = fs[idx], atEnd = idx === fs.length - 1;
+  const p = $("upNext");
   p.replaceChildren();
-  if (offScript && scripted && atEnd) {
-    p.append(el("span", { class: "off" }, "Off script: "),
-      el("span", { class: "k" }, "you changed the cluster, so the narration may not match. "));
-  }
+
+  const where = [];
+  if (scenes) where.push(f.scene ? "Scene " + f.scene + " / " + scenes : "Setup");
+  where.push("step " + (idx + 1) + " / " + fs.length);
+  p.append(el("span", { class: "where" }, where.join(" \u00b7 ")));
+  if (!atEnd) p.append(el("span", { class: "hist" }, "HISTORY"));
+  p.append(el("span", { class: "k" }, " \u2014 "));
+
+  let next = "";
+  if (!atEnd) next = describe(fs[idx + 1]);
+  else if (scripted && upNext) next = upNext;
+  if (next) p.append(el("span", { class: "k" }, "Next: "), el("code", {}, next));
+  else if (!scripted) p.append(el("span", { class: "k" }, "Basic mode, no script: build any scenario with the controls above."));
+  else p.append(el("span", { class: "k" }, "Script finished. Keep going with the controls above, or reset."));
+
   if (!atEnd) {
-    p.append(el("span", { class: "k" }, "Viewing step " + (idx + 1) + " \u2014 Next moves forward; any action here drops steps " +
-      (idx + 2) + "\u2013" + frames().length + " and continues from step " + (idx + 1) + "."));
-  } else if (!scripted) {
-    p.append(el("span", { class: "k" }, "Basic mode, no script: build any scenario with the controls above."));
-  } else if (upNext) {
-    p.append(el("span", { class: "k" }, "Up next" + (sceneProgress ? " (scene " + sceneProgress + ")" : "") + ": "),
-      el("code", {}, upNext));
-  } else {
-    p.append(el("span", { class: "k" }, "Script finished. Keep going with the controls above, or reset."));
+    p.append(el("span", { class: "k" }, " \u00b7 acting here drops steps " + (idx + 2) + "\u2013" + fs.length));
+  } else if (offScript && scripted) {
+    p.append(el("span", { class: "off" }, " \u00b7 off script: the narration may not match"));
   }
-  $("next").disabled = atEnd && !upNext;
+  p.title = p.textContent;
+  $("next").disabled = atEnd && !(scripted && upNext);
 }
 
 function go(i, flash) {
@@ -490,8 +516,8 @@ function fillSelects(f) {
 // rewind or a reset, the history is replaced), and the mode and the next
 // scripted step are updated. flash: highlight what the newest step changed.
 const modeLabel = {
-  script: "demo script \u00b7 sloppy \u00b7 R=1 W=2",
-  strict: "demo script \u00b7 strict \u00b7 R=2 W=2",
+  script: "script \u00b7 sloppy \u00b7 R=1 W=2",
+  strict: "script \u00b7 strict \u00b7 R=2 W=2",
   basic: "basic \u00b7 N=3 R=2 W=2 \u00b7 strict",
 };
 function apply(r, flash) {
@@ -504,10 +530,10 @@ function apply(r, flash) {
       (c.Repair ? "" : " \u00b7 no read repair") + (c.Seed !== 1 ? " \u00b7 seed " + c.Seed : "")
     : modeLabel[r.mode] || r.mode;
   $("settings").hidden = r.mode !== "basic";
-  if (r.replace && r.mode === "basic") {
-    $("cN").value = c.N; $("cR").value = c.R; $("cW").value = c.W;
-    $("cSloppy").checked = c.Sloppy; $("cRepair").checked = c.Repair; $("cSeed").value = c.Seed;
-  }
+  // The form always shows the settings in use: on every reply that rebuilt
+  // the cluster or rejected the new settings, typed-in values are replaced.
+  current = c;
+  if (r.replace || /settings not applied/.test(r.error || "")) fillSettings(c);
   $("mode").className = "mode " + r.mode;
   for (const b of document.querySelectorAll("#modes button")) b.setAttribute("aria-pressed", String(b.dataset.mode === r.mode));
   scripted = r.scripted !== false;
@@ -515,6 +541,7 @@ function apply(r, flash) {
   offScript = !!r.offScript;
   $("rejoin").hidden = !(offScript && scripted);
   sceneProgress = r.scene || "";
+  scenes = r.scenes || 0;
   $("err").textContent = r.error || "";
   const t = $("text");
   t.hidden = !r.text;
@@ -577,10 +604,31 @@ $("fp").addEventListener("submit", e => {
   e.preventDefault();
   run("crashat " + $("fpNode").value + " " + $("fpName").value + " " + Math.max(1, +$("fpNth").value || 1));
 });
+// Settings form: what is in use (current), what Defaults puts back, and
+// whether the form differs from what is in use (then Apply is highlighted).
+let current = {};
+const defaults = { N: 3, R: 2, W: 2, Sloppy: false, Repair: true, Seed: 1 };
+function formSettings() {
+  return { N: +$("cN").value, R: +$("cR").value, W: +$("cW").value,
+    Sloppy: $("cSloppy").checked, Repair: $("cRepair").checked, Seed: +$("cSeed").value };
+}
+function fillSettings(c) {
+  $("cN").value = c.N; $("cR").value = c.R; $("cW").value = c.W;
+  $("cSloppy").checked = !!c.Sloppy; $("cRepair").checked = !!c.Repair; $("cSeed").value = c.Seed;
+  markDirty();
+}
+function markDirty() {
+  const f = formSettings();
+  const dirty = Object.keys(defaults).some(k => f[k] !== current[k]);
+  $("cApply").classList.toggle("primary", dirty);
+  $("cApply").textContent = dirty ? "Apply changes" : "Apply";
+}
+$("settings").addEventListener("input", markDirty);
+$("cDefaults").addEventListener("click", () => fillSettings(defaults));
 $("settings").addEventListener("submit", e => {
   e.preventDefault();
-  send("/reset", { mode: "basic", n: +$("cN").value, r: +$("cR").value, w: +$("cW").value,
-    sloppy: $("cSloppy").checked, repair: $("cRepair").checked, seed: +$("cSeed").value });
+  const f = formSettings();
+  send("/reset", { mode: "basic", n: f.N, r: f.R, w: f.W, sloppy: f.Sloppy, repair: f.Repair, seed: f.Seed });
 });
 for (const b of $("shop").querySelectorAll("button[type=button]")) b.addEventListener("click", () => shop(b.dataset.op));
 for (const b of document.querySelectorAll(".quick button")) b.addEventListener("click", () => run(b.dataset.line));

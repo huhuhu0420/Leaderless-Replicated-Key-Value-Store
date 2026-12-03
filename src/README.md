@@ -19,8 +19,8 @@ go run ./cmd/bench
 | `simnet` | Seeded, single-threaded event-queue network: drop, delay, duplicate, reorder, partition; virtual time. | Partner 2 | 1 |
 | `harness` | In-process `Cluster` with crash/restart and failpoints, `History` recorder, property checkers. Property tests go here. | Partner 2 | 1 (crash tests: 2) |
 | `bench`, `cmd/bench` | Workload runner and CLI. | Partner 2 | 1 skeleton, 2 sweeps |
+| `demo`, `cmd/demo` | Shopping-cart app on the store, and the demo: a scripted story plus a live web view (`go run ./cmd/demo -serve :8080`). See [`cmd/demo/README.md`](cmd/demo/README.md). | both | final |
 
-Not created yet: `demo/` (shopping cart), hinted handoff, Merkle anti-entropy.
 
 ## Dependencies
 
