@@ -47,17 +47,29 @@ func TestScriptSloppy(t *testing.T) {
 	if s := scene(out, 3); !strings.Contains(s, "[eggs milk] | [bread milk]") || hint.MatchString(s) {
 		t.Errorf("scene 3: want both versions as siblings and no hints left:\n%s", s)
 	}
-	for _, n := range []int{4, 5} {
+	for _, n := range []int{4, 5, 6} {
 		if s := scene(out, n); !strings.Contains(s, "2 concurrent versions") {
 			t.Errorf("scene %d: the read did not see a conflict:\n%s", n, s)
 		}
 	}
-	// Scene 6 ends with every replica caught up.
-	s := scene(out, 6)
-	last := s[strings.LastIndex(s, "network:"):]
-	if strings.Count(last, "[bread eggs hat jacket milk socks]") != 3 {
-		t.Errorf("scene 6: want all three replicas repaired:\n%s", last)
+	// Scene 7 ends with every replica caught up: the same single version.
+	if rows := replicaRows(scene(out, 7)); len(rows) != 3 || rows[0] != rows[1] || rows[1] != rows[2] || strings.Contains(rows[0], "|") {
+		t.Errorf("scene 7: want all three replicas repaired to one version, got %q", rows)
 	}
+}
+
+// replicaRows returns the cart cell of each replica (marked *) in the last
+// state table of out.
+func replicaRows(out string) []string {
+	last := out[strings.LastIndex(out, "network:"):]
+	var rows []string
+	for _, line := range strings.Split(last, "\n") {
+		if f := strings.Fields(line); len(f) > 3 && f[1] == "*" {
+			// node * status cart... hints: the cart is everything between.
+			rows = append(rows, strings.Join(f[3:len(f)-1], " "))
+		}
+	}
+	return rows
 }
 
 func TestScriptStrict(t *testing.T) {
@@ -166,38 +178,72 @@ func record(strict bool, seed int64) ([]Snapshot, error) {
 	return w.frames, nil
 }
 
-// Scenes 7 and 8 in both modes: the forwarded write reaches the second
-// replica while the first is down, and the merge brings the removed hat
-// back.
-func TestScriptFailoverAndRemoval(t *testing.T) {
+// runBoth plays the whole script in one mode and returns its terminal
+// output and the world, for the variables.
+func runBoth(t *testing.T, strict bool) (string, *world) {
+	t.Helper()
+	w := setup(strict, 1, io.Discard)
+	var out bytes.Buffer
+	w.out, w.screen, w.echo = &out, &out, true
+	if err := runScript(w, script); err != nil {
+		t.Fatal(err)
+	}
+	return out.String(), w
+}
+
+// lastLine returns the last line of s that starts with prefix (after
+// leading spaces).
+func lastLine(s, prefix string) string {
+	lines := strings.Split(s, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), prefix) {
+			return strings.TrimSpace(lines[i])
+		}
+	}
+	return ""
+}
+
+// Scene 4: during a partition the laptop removes the milk while the phone
+// adds tea from a cart that still has it. With sloppy quorums both writes
+// land, and the merge after the heal brings the milk back. With strict
+// quorums the phone is refused and the removal holds.
+func TestScriptRemovalComesBack(t *testing.T) {
+	text, _ := runBoth(t, false)
+	s4 := scene(text, 4)
+	read := lastLine(s4, "ok alice-laptop read")
+	if !strings.Contains(read, "2 concurrent versions") || !strings.Contains(read, " milk ") {
+		t.Errorf("sloppy scene 4: final read %q, want 2 versions merged with the milk back", read)
+	}
+	rows := replicaRows(s4)
+	for _, r := range rows {
+		vs := strings.Split(r, " | ")
+		if len(vs) != 2 || strings.Contains(vs[0], "milk") == strings.Contains(vs[1], "milk") {
+			t.Errorf("sloppy scene 4: replica cart %q, want one version without milk and one with it", r)
+		}
+	}
+	if len(rows) != 3 {
+		t.Errorf("sloppy scene 4: %d replica rows", len(rows))
+	}
+
+	text, _ = runBoth(t, true)
+	s4 = scene(text, 4)
+	if !strings.Contains(s4, "FAILED add: read:") {
+		t.Errorf("strict scene 4: the phone's add should fail:\n%s", s4)
+	}
+	if read := lastLine(s4, "ok alice-laptop read"); strings.Contains(read, "milk") || strings.Contains(read, "concurrent") {
+		t.Errorf("strict scene 4: final read %q, want one version without milk", read)
+	}
+}
+
+// Scene 8 in both modes: the forwarded write reaches the second replica
+// while the first is down.
+func TestScriptFailover(t *testing.T) {
 	for _, strict := range []bool{false, true} {
-		w := setup(strict, 1, io.Discard)
-		var out bytes.Buffer
-		w.out, w.screen, w.echo = &out, &out, true
-		if err := runScript(w, script); err != nil {
-			t.Fatal(err)
-		}
-		text := out.String()
+		text, w := runBoth(t, strict)
 		r0, r1, o0 := w.vars["$r0"], w.vars["$r1"], w.vars["$o0"]
-
-		s7 := scene(text, 7)
-		if want := "ok alice-phone added scarf via " + o0 + " — coordinated by " + r1; !strings.Contains(s7, want) {
-			t.Errorf("strict=%v scene 7: want %q (failover past %s):\n%s", strict, want, r0, s7)
-		}
-
 		s8 := scene(text, 8)
-		if !strings.Contains(s8, "removed hat") || !strings.Contains(s8, "2 concurrent versions") {
-			t.Errorf("strict=%v scene 8: want the removal and a 2-version read:\n%s", strict, s8)
-		}
-		lastRead := s8[strings.LastIndex(s8, "ok alice-laptop read"):]
-		lastRead = lastRead[:strings.Index(lastRead, "\n")]
-		if !strings.Contains(lastRead, " hat ") {
-			t.Errorf("strict=%v scene 8: the merged read %q should have the hat back", strict, lastRead)
-		}
-		// Only the hat differs between the two versions.
-		f := w.snapshot().Nodes[0].Carts["cart:alice"]
-		if len(f) != 2 || len(f[1].Items)-len(f[0].Items) != 2 { // the other one also has gloves
-			t.Errorf("strict=%v scene 8 versions = %+v, want the same cart without hat, and with hat and gloves", strict, f)
+		if want := "ok alice-phone added scarf via " + o0 + " \u2014 coordinated by " + r1; !strings.Contains(s8, want) {
+			t.Errorf("strict=%v scene 8: want %q (failover past %s):\n%s", strict, want, r0, s8)
 		}
 	}
 }

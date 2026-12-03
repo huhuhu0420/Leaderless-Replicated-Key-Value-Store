@@ -102,6 +102,7 @@ type response struct {
 	UpNext   string     `json:"upNext"`         // what the next /step will do, "" at the end
 	Off      bool       `json:"offScript"`      // the cluster was changed outside the script
 	Scene    string     `json:"scene"`          // script progress, e.g. "2 / 6"
+	Scenes   int        `json:"scenes"`         // scenes in the script, 0 without one
 	Config   settings   `json:"config"`         // the cluster's settings
 }
 
@@ -123,6 +124,7 @@ func (s *server) reply(from int, err error) response {
 		Text:     strings.TrimRight(s.text.String(), "\n"),
 		UpNext:   s.upNext(),
 		Scene:    s.progress(),
+		Scenes:   s.sceneCount(),
 		Off:      s.off,
 		Config: settings{
 			N: s.w.c.Cfg.N, R: s.w.c.Cfg.R, W: s.w.c.Cfg.W,
@@ -188,6 +190,20 @@ func (s *server) upNext() string {
 		return line
 	}
 	return ""
+}
+
+// sceneCount is the number of scenes in the script, or 0 in basic mode.
+func (s *server) sceneCount() int {
+	if !s.scripted() {
+		return 0
+	}
+	n := 0
+	for _, l := range script {
+		if strings.HasPrefix(l, "scene ") {
+			n++
+		}
+	}
+	return n
 }
 
 // progress is the scene being played out of all scenes, e.g. "2 / 6", or
@@ -269,7 +285,7 @@ func isTextCommand(line string) bool {
 func (s *server) step() response {
 	from := len(s.w.frames)
 	if !s.scripted() {
-		return s.reply(from, fmt.Errorf("basic mode has no script; switch to the demo script to use Next"))
+		return s.reply(from, fmt.Errorf("basic mode has no script; switch to Script · sloppy or Script · strict to use Next"))
 	}
 	for s.next < len(script) && len(s.w.frames) == from {
 		if err := s.runLine(); err != nil {
