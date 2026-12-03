@@ -114,8 +114,8 @@ func TestClusterCrashAndRestart(t *testing.T) {
 	}
 
 	c.Restart(victim)
-	if c.epochs[victim] != 2 {
-		t.Fatalf("epoch after restart = %d, want 2", c.epochs[victim])
+	if got := c.nodes[victim].Epoch(); got != 2 {
+		t.Fatalf("epoch after restart = %d, want 2", got)
 	}
 	if obj, ok := c.Stored(victim, "cart"); !ok || !obj.Clock.Covers(p.Dot) {
 		t.Fatalf("%s lost its Storage across the restart: %+v", victim, obj)

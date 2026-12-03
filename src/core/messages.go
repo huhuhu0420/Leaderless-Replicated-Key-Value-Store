@@ -58,6 +58,16 @@ type ClientGetResp struct {
 	Err      string
 }
 
+// ForwardAck tells a node that forwarded a ClientPut or ClientGet that the
+// replica received it and is coordinating it. ID is the client's ReqID.
+// Without it within a short timeout, the forwarder tries the key's next
+// replica. So if the request or this ack is lost or late, two replicas may
+// coordinate the same Put; it then shows up as concurrent siblings with
+// equal values.
+type ForwardAck struct {
+	ID ReqID
+}
+
 // ---- coordinator <-> replica ----
 
 // StoreReq carries the coordinator's complete Object for the key, not just

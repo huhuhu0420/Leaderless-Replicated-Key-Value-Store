@@ -4,6 +4,8 @@
 package node
 
 import (
+	"fmt"
+
 	"dynamo/core"
 	"dynamo/ring"
 )
@@ -19,10 +21,13 @@ type Deps struct {
 	// Kept apart from Storage so hint keys cannot collide with client keys.
 	// Required when Config.Sloppy is set.
 	Hints core.Storage
+
+	// Meta holds the node's own durable state: the epoch of its last start.
+	Meta core.Storage
 }
 
 // Node holds only volatile state. Everything that must survive a crash goes
-// through Deps.Storage or Deps.Hints.
+// through Deps.Storage, Deps.Hints or Deps.Meta.
 type Node struct {
 	id    core.NodeID
 	cfg   core.Config
@@ -34,15 +39,27 @@ type Node struct {
 	gets map[core.ReqID]*pendingGet
 	seen map[core.ReqID]bool
 
+	forwards map[core.ReqID]*pendingForward // client requests awaiting a ForwardAck
+
 	handoffs         map[core.ReqID]handoff // hints sent in the current round
 	handoffScheduled bool                   // handoff timer pending
 }
 
-// New builds a node. epoch must be larger than in any earlier incarnation of
-// the same id; the harness counts restarts to provide it.
+// New builds a node. Its epoch must be larger than in any earlier
+// incarnation of the same id: with Deps.Meta, New reads and bumps the stored
+// one (and the epoch argument is ignored); without it, the caller must pass
+// such an epoch.
 func New(id core.NodeID, cfg core.Config, epoch uint64, deps Deps) *Node {
 	if cfg.Sloppy && deps.Hints == nil {
 		panic("node: Config.Sloppy requires Deps.Hints")
+	}
+	if deps.Meta != nil {
+		e, err := nextEpoch(deps.Meta)
+		if err != nil {
+			// Starting without a fresh, durable epoch could reuse ReqIDs.
+			panic(fmt.Sprintf("node %s: %v", id, err))
+		}
+		epoch = e
 	}
 	return &Node{
 		id:    id,
@@ -54,9 +71,13 @@ func New(id core.NodeID, cfg core.Config, epoch uint64, deps Deps) *Node {
 		gets:  make(map[core.ReqID]*pendingGet),
 		seen:  make(map[core.ReqID]bool),
 
+		forwards: make(map[core.ReqID]*pendingForward),
 		handoffs: make(map[core.ReqID]handoff),
 	}
 }
+
+// Epoch is this incarnation's epoch, the one in every ReqID it creates.
+func (n *Node) Epoch() uint64 { return n.epoch }
 
 // Start registers the node's handler on the Transport, and resumes handing
 // off any hints that survived a crash.
@@ -70,12 +91,15 @@ func (n *Node) Start() {
 //	ClientPut, ClientGet  -> coordinator.go (requests)
 //	StoreResp, FetchResp  -> coordinator.go (replies from replicas)
 //	StoreReq, FetchReq    -> replica.go
+//	ForwardAck            -> forward.go
 func (n *Node) Handle(env core.Envelope) {
 	switch v := env.Msg.(type) {
 	case core.ClientPut:
-		n.handleClientPut(v)
+		n.handleClientPut(env.From, v)
 	case core.ClientGet:
-		n.handleClientGet(v)
+		n.handleClientGet(env.From, v)
+	case core.ForwardAck:
+		n.onForwardAck(v)
 	case core.StoreReq:
 		n.handleStore(env.From, v)
 	case core.FetchReq:
