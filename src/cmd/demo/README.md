@@ -2,8 +2,7 @@
 
 The demo runs the real node code on the simulated network, so partitions,
 crashes and failpoints can be shown live and every node's copy can be seen.
-The cart logic is in [`src/demo`](../../demo); the scenarios prepared for the
-interview are in [`docs/demo-scenarios.md`](../../../docs/demo-scenarios.md).
+The cart logic is in [`src/demo`](../../demo)
 
 ## Run it
 
